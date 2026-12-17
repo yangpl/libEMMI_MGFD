@@ -1,5 +1,6 @@
 \documentclass[a4paper,10pt]{article}
 \usepackage[utf8]{inputenc}
+\usepackage[margin=2.2cm]{geometry}
 \usepackage{verbatim}
 \usepackage{amssymb}
 \usepackage{amsmath}
@@ -10,19 +11,114 @@
 \usepackage{algpseudocode}
 \usepackage{algorithmicx}
 \usepackage{graphicx}
+\usepackage{longtable}
+\usepackage{array}
+\setlength{\emergencystretch}{2em}
 
-%opening
-\title{Notes for libEMMI\_MGFD}
+\title{Notes and User Guide for libEMMI\_MGFD}
 \author{Pengliang Yang\\
-Harbin Institute of Technology, China\\
+Laoshan Laboratory, China\\
 E-mail: ypl.2100@gmail.com}
 
 \begin{document}
 
 \maketitle
 
+\tableofcontents
+\newpage
+
+\section{Overview}
+
+\texttt{libEMMI\_MGFD} is a 3D marine controlled-source electromagnetic
+(CSEM) modelling and inversion code in the frequency domain.  It solves the
+Maxwell equations on a finite-integration/staggered grid and uses a geometric
+multigrid (GMG) solver/preconditioner.  The implementation is written in C99
+with MPI so that different sources (shots) can be distributed over MPI
+processes.
+
+The main executable \texttt{bin/main} supports three modes selected by the
+command-line parameter \texttt{mode}:
+\begin{itemize}
+  \item \texttt{mode=0}: forward modelling of electric and/or magnetic fields;
+  \item \texttt{mode=1}: 3D CSEM inversion (full-waveform inversion of the
+        frequency-domain data) using l-BFGS;
+  \item \texttt{mode=2}: evaluate the objective function and gradient once,
+        write gradient diagnostics, and do not run the optimization loop.
+\end{itemize}
+
+The code reads runtime parameters exclusively from command-line
+\texttt{key=value} pairs.  Scalar values are given directly (for example
+\texttt{nx=100}); list-valued parameters are comma separated (for example
+\texttt{freqs=0.25,1,2.75}).  Parameter names are case-sensitive.  Most of the
+input and output files are read from and written to the current working
+directory.
+
+\section{Getting started}
+
+\subsection*{Requirements}
+\begin{itemize}
+  \item an MPI C compiler and runtime, for example OpenMPI or MPICH
+        (\texttt{mpicc}, \texttt{mpirun});
+  \item the standard C math library;
+  \item optional: Python 3 for the plotting and comparison scripts in the
+        example directories, and a Fortran compiler for the example
+        acquisition/model generators.
+\end{itemize}
+
+\subsection*{Build}
+The build uses \texttt{mpicc} with \texttt{-O3 -g -Wall} and creates
+\texttt{../bin/main} relative to \texttt{src/}:
+\begin{verbatim}
+cd src
+make
+\end{verbatim}
+To remove object files and the executable:
+\begin{verbatim}
+cd src
+make clean
+\end{verbatim}
+
+\subsection*{Run}
+The executable is normally launched with \texttt{mpirun} from a run directory
+containing the input files:
+\begin{verbatim}
+mpirun -n <nproc> ../bin/main key=value key=value ...
+\end{verbatim}
+For example, a single-shot forward run is
+\begin{verbatim}
+mpirun -n 1 ../bin/main mode=0 \
+       freqs=0.25 \
+       chsrc=Ex chrec=Ex,Ey,Hx,Hy \
+       nx=200 ny=200 nz=100 \
+       dx=100 dy=100 dz=40 \
+       ox=-10000 oy=-10000 oz=0 \
+       frho11=frho frho22=frho frho33=frho \
+       fsrc=sources.txt frec=receivers.txt fsrcrec=src_rec_table.txt
+\end{verbatim}
+
+\subsection*{MPI and shot assignment}
+\begin{itemize}
+  \item Each MPI rank processes one source/shot (\texttt{nsrc=1} per rank).
+  \item Without \texttt{shots=}, rank \texttt{iproc} (0-based) processes source
+        index \texttt{iproc+1} (1-based).  Therefore the number of MPI ranks
+        must not exceed the number of sources for normal modelling \texttt{nproc <= nsrc\_total}, or the number of receivers in reciprocity mode.
+  \item An explicit \texttt{shots=} list supplies one 1-based source index per
+        MPI rank.  Its length must equal \texttt{nproc}, for example
+        \texttt{shots=1,3,5} for three ranks.  Indices must lie within the
+        source table (or receiver table when \texttt{reciprocity=1}).
+  \item Data and field files are written by each rank using the selected shot
+        index, so different ranks should be assigned distinct shot indices.
+  \item \texttt{verb} defaults to \texttt{1} on rank 0 and \texttt{0} on the
+        other ranks.  Use \texttt{verb=0} to suppress progress output, or set
+        \texttt{verb=1} on all ranks for full per-rank logging.
+\end{itemize}
 
 \section{Input parameters}
+
+The following list summarizes the most important input parameters.  Detailed
+grouped references, defaults, and usage notes follow in
+Section~\ref{sec:paramref}.
+
 \begin{itemize}
 \item \verb|mode|: \texttt{mode=0}, forward modelling; \texttt{mode=1}, 3D CSEM inversion;
 \item \verb|freqs:| the frequencies used for CSEM modelling and inversion, a number of frequencies can be given by comma separated values;
@@ -45,6 +141,7 @@ E-mail: ypl.2100@gmail.com}
 \item \verb|gamma1|: strength of 1st order Tikhonov regularization;
 \item \verb|gamma2|: strength of Total Variational (TV) regularization;
 \end{itemize}
+
 An example job script \verb|run.sh| using the above parameters is listed in the following.
 
 \begin{verbatim}
@@ -81,7 +178,194 @@ mpirun -n 25 ../bin/main mode=1 \
        gamma2=0
 \end{verbatim}
 
-\section{Source-receiver configuration}
+\subsection{Complete parameter reference}\label{sec:paramref}
+
+\subsubsection*{General, channels, and output control}
+\begin{longtable}{>{\raggedright\arraybackslash}p{0.20\linewidth} >{\raggedright\arraybackslash}p{0.14\linewidth} >{\raggedright\arraybackslash}p{0.58\linewidth}}
+\hline
+\textbf{Parameter} & \textbf{Default} & \textbf{Meaning} \\
+\hline
+\endhead
+\texttt{mode} & \texttt{0} & \texttt{0}: forward modelling; \texttt{1}: CSEM inversion; \texttt{2}: misfit/gradient evaluation only. \\
+\texttt{verb} & \texttt{1} on rank 0, \texttt{0} otherwise & Verbose logging and diagnostic file output. \\
+\texttt{freqs} & required & Comma-separated frequencies in Hz.  At least one value is required. \\
+\texttt{chsrc} & \texttt{Ex} & Active source channels.  Supported names are \texttt{Ex}, \texttt{Ey}, \texttt{Ez}, \texttt{Hx}, \texttt{Hy}, \texttt{Hz}; multiple values are comma separated. \\
+\texttt{chrec} & \texttt{Ex} & Active receiver channels, using the same six component names.  Inversion gradient assembly supports electric and magnetic receiver data. \\
+\texttt{reciprocity} & \texttt{0} & \texttt{0}: normal source--receiver assignment; \texttt{1}: reciprocal/common-receiver mode, swapping the roles of \texttt{fsrc} and \texttt{frec}. \\
+\texttt{icheck} & \texttt{0} & In \texttt{mode=0}, write full 3D electric/magnetic field volumes to binary files when \texttt{verb} is active. \\
+\hline
+\end{longtable}
+
+\subsubsection*{Grid, model, and extension parameters}
+\begin{longtable}{>{\raggedright\arraybackslash}p{0.20\linewidth} >{\raggedright\arraybackslash}p{0.14\linewidth} >{\raggedright\arraybackslash}p{0.58\linewidth}}
+\hline
+\textbf{Parameter} & \textbf{Default} & \textbf{Meaning} \\
+\hline
+\endhead
+\texttt{nx}, \texttt{ny}, \texttt{nz} & required & Number of cells in the input uniform resistivity grid in x, y, and z. \\
+\texttt{dx}, \texttt{dy}, \texttt{dz} & required & Cell sizes of the input uniform grid in meters. \\
+\texttt{ox}, \texttt{oy} & required & Coordinates of the lower/left corner of the input model in x and y (m). \\
+\texttt{oz} & \texttt{0} & Vertical origin of the input grid (m); \texttt{oz=0} is the common choice for a seafloor-referenced or top-referenced grid. \\
+\texttt{frho11}, \texttt{frho22}, \texttt{frho33} & required & Raw binary \texttt{float32} resistivity files of \texttt{nx*ny*nz} samples each.  Point all three to the same file for isotropic models. \\
+\texttt{n1}, \texttt{n2}, \texttt{n3} & \texttt{128} & Dimensions of the stretched GMG computational grid.  Must satisfy \texttt{n1,n2,n3 >= 2}. \\
+\texttt{d1min}, \texttt{d2min}, \texttt{d3min} & \texttt{100}, \texttt{100}, \texttt{20} & Minimum cell sizes (m) of the stretched GMG grid. \\
+\texttt{lextend} & \texttt{50000} & Padding distance (m) added to each side of the input model in the extended grid. \\
+\texttt{nb} & \texttt{10} & Number of padding cells on each side; the top \texttt{nb} layers are filled with air. \\
+\texttt{rho\_air} & \texttt{1e8} & Air resistivity (ohm-m) used for the padding layers above the model. \\
+\hline
+\end{longtable}
+
+\subsubsection*{Acquisition geometry parameters}
+\begin{longtable}{>{\raggedright\arraybackslash}p{0.20\linewidth} >{\raggedright\arraybackslash}p{0.14\linewidth} >{\raggedright\arraybackslash}p{0.58\linewidth}}
+\hline
+\textbf{Parameter} & \textbf{Default} & \textbf{Meaning} \\
+\hline
+\endhead
+\texttt{fsrc} & required & ASCII file listing source positions, azimuth, dip, and source index. \\
+\texttt{frec} & required & ASCII file listing receiver positions, azimuth, dip, and receiver index. \\
+\texttt{fsrcrec} & required & ASCII file listing valid source--receiver connections (\texttt{isrc irec}). \\
+\texttt{x1min}, \texttt{x1max} & model x bounds & Survey bounds in x (m).  Defaults are \texttt{ox} and \texttt{ox+nx*dx}. \\
+\texttt{x2min}, \texttt{x2max} & model y bounds & Survey bounds in y (m).  Defaults are \texttt{oy} and \texttt{oy+ny*dy}. \\
+\texttt{x3min}, \texttt{x3max} & model z bounds & Survey bounds in z (m).  Defaults are \texttt{oz} and \texttt{oz+nz*dz}. \\
+\texttt{nsubsrc}, \texttt{nsubrec} & \texttt{1}, \texttt{1} & Number of subpoints used to discretize source/receiver antenna geometry. \\
+\texttt{lensrc}, \texttt{lenrec} & \texttt{275}, \texttt{8} & Nominal source and receiver antenna lengths in meters. \\
+\texttt{shots} & sequential ranks & Optional comma-separated list of 1-based shot indices, one per MPI rank.  Length must equal \texttt{nproc}. \\
+\hline
+\end{longtable}
+
+\subsubsection*{Multigrid solver parameters}
+\begin{longtable}{>{\raggedright\arraybackslash}p{0.20\linewidth} >{\raggedright\arraybackslash}p{0.14\linewidth} >{\raggedright\arraybackslash}p{0.58\linewidth}}
+\hline
+\textbf{Parameter} & \textbf{Default} & \textbf{Meaning} \\
+\hline
+\endhead
+\texttt{cycleopt} & \texttt{2} & Multigrid cycle: \texttt{1}=V-cycle, \texttt{2}=F-cycle, \texttt{3}=W-cycle. \\
+\texttt{ncycle} & \texttt{30} & Maximum number of multigrid cycles performed at each frequency. \\
+\texttt{v1}, \texttt{v2} & \texttt{1}, \texttt{1} & Numbers of pre- and post-smoothing sweeps. \\
+\texttt{tol} & \texttt{1e-6} & Relative residual stopping tolerance for the multigrid solve. \\
+\texttt{isemicoarsen} & \texttt{1} & \texttt{1}: semi-coarsening with line relaxation; \texttt{0}: full coarsening with point relaxation. \\
+\hline
+\end{longtable}
+
+\subsubsection*{Inversion and optimization parameters}
+\begin{longtable}{>{\raggedright\arraybackslash}p{0.20\linewidth} >{\raggedright\arraybackslash}p{0.14\linewidth} >{\raggedright\arraybackslash}p{0.58\linewidth}}
+\hline
+\textbf{Parameter} & \textbf{Default} & \textbf{Meaning} \\
+\hline
+\endhead
+\texttt{niter} & \texttt{30} & Maximum number of nonlinear optimization iterations. \\
+\texttt{nls} & \texttt{5} & Maximum number of line-search trials per iteration; must be positive. \\
+\texttt{tol} & \texttt{1e-6} & Optimization/stopping tolerance value recorded by the optimizer.  The line search uses the Wolfe conditions with constants \texttt{c1}, \texttt{c2}. \\
+\texttt{npair} & \texttt{5} & l-BFGS memory length (number of stored correction pairs). \\
+\texttt{c1}, \texttt{c2} & \texttt{1e-4}, \texttt{0.9} & Armijo/Wolfe line-search constants. \\
+\texttt{alpha} & \texttt{1.0} & Initial step length for line search. \\
+\texttt{bound} & \texttt{0} & \texttt{1}: enable box bounds on inversion parameters; \texttt{0}: unbounded. \\
+\texttt{method} & \texttt{0} & \texttt{0}: l-BFGS; \texttt{1}: Gauss-Newton/CG.  \texttt{method=1} is currently rejected because the Hessian-vector product is not implemented. \\
+\texttt{ncg} & \texttt{5} & CG iteration count intended for Gauss-Newton (currently unavailable with \texttt{method=1}). \\
+\texttt{preco} & \texttt{1} & Gradient preconditioning: \texttt{0}=none, \texttt{1}=pseudo-Hessian/Shin depth preconditioning, \texttt{2}=depth weighting, \texttt{3}=triangle smoothing. \\
+\texttt{npar} & \texttt{2} & Number of inverted parameter fields. \\
+\texttt{idxpar} & required if \texttt{npar>0} & Comma-separated parameter identifiers.  \texttt{1} updates \texttt{rho11} and mirrors it to \texttt{rho22}; \texttt{2} updates \texttt{rho33}. \\
+\texttt{minpar}, \texttt{maxpar} & required for \texttt{bound=1} & Comma-separated lower/upper physical resistivity bounds for each inverted parameter.  Their lengths must equal \texttt{npar}. \\
+\texttt{r1}, \texttt{r2}, \texttt{r3} & \texttt{3}, \texttt{3}, \texttt{1} & Triangle-smoothing radii for \texttt{preco=3}. \\
+\texttt{repeat} & \texttt{1} & Number of triangle-smoothing repetitions for \texttt{preco=3}. \\
+\hline
+\end{longtable}
+
+\subsubsection*{Inversion data, noise, and regularization parameters}
+\begin{longtable}{>{\raggedright\arraybackslash}p{0.20\linewidth} >{\raggedright\arraybackslash}p{0.14\linewidth} >{\raggedright\arraybackslash}p{0.58\linewidth}}
+\hline
+\textbf{Parameter} & \textbf{Default} & \textbf{Meaning} \\
+\hline
+\endhead
+\texttt{fbathy} & required for \texttt{mode=1,2} & Raw binary \texttt{float32} bathymetry file of size \texttt{nx*ny}.  The first \texttt{nx} values are the x-fastest row for \texttt{i2=0}, matching the internal \texttt{bathy[i2][i1]} layout. \\
+\texttt{addnoise} & \texttt{1} & \texttt{1}: add Gaussian noise to observed data using the estimated uncertainty; \texttt{0}: no noise is added.  This affects the observed data written to \texttt{obs\_XXXX.txt} and used in the inversion. \\
+\texttt{amp\_perc} & \texttt{0.03} & Relative amplitude uncertainty (fraction, not percent). \\
+\texttt{delta\_phi} & \texttt{0} & Azimuth uncertainty in radians used in the noise model. \\
+\texttt{delta\_theta} & \texttt{0} & Dip uncertainty in radians. \\
+\texttt{noisefloorE}, \texttt{noisefloorH} & \texttt{1e-15}, \texttt{1e-13} & Absolute noise floors for electric and magnetic data. \\
+\texttt{dsmute}, \texttt{drmute} & \texttt{800}, \texttt{200} & Radii (m) around sources and receivers where the data gradient is muted. \\
+\texttt{gamma1} & \texttt{10} & Weight of the first-order Tikhonov (smoothness) regularization term. \\
+\texttt{gamma2} & \texttt{0} & Weight of the total-variation (TV) regularization term. \\
+\hline
+\end{longtable}
+
+Only the parameters listed in the current source are read.  Some older example
+scripts may still contain legacy keys such as \texttt{istretch} or
+\texttt{addair}; those keys are not consumed by the present executable.
+
+\section{Model, grid, and physical conventions}\label{sec:model}
+
+\subsection{Input resistivity files}
+\texttt{frho11}, \texttt{frho22}, and \texttt{frho33} are raw binary files
+containing exactly \texttt{nx*ny*nz} 32-bit floating-point values in host byte
+order (normally little-endian on Linux).  They are read directly into the
+internal array layout
+\[
+\texttt{rho[i3][i2][i1]}, \qquad
+i_1=0,\ldots,\texttt{nx}-1,\quad
+i_2=0,\ldots,\texttt{ny}-1,\quad
+i_3=0,\ldots,\texttt{nz}-1,
+\]
+with \texttt{i1} varying fastest.  In other words, the file is equivalent to a
+C-order NumPy array of shape \texttt{(nz, ny, nx)} written with
+\texttt{dtype=np.float32}.  The code checks that each file supplies exactly
+the required number of samples and aborts with an error otherwise.
+
+The three files represent the horizontal resistivities \texttt{rho11},
+\texttt{rho22} and vertical resistivity \texttt{rho33}.  For isotropic
+models, set all three parameters to the same file.  The water resistivity is
+estimated automatically as the minimum value found in the three input
+resistivity volumes.
+
+Input cell $(i_1,i_2,i_3)$ has cell center
+\begin{equation}
+x = \texttt{ox} + (i_1+0.5)\,\texttt{dx}, \quad
+y = \texttt{oy} + (i_2+0.5)\,\texttt{dy}, \quad
+z = \texttt{oz} + (i_3+0.5)\,\texttt{dz}.
+\end{equation}
+Coordinates are in meters; $z$ increases downward in the examples, with air
+layers added above the model by the padding mechanism.  All acquisition
+coordinates must lie inside the model/survey bounds.
+
+\subsection{Bathymetry}
+\texttt{fbathy} is a raw binary \texttt{float32} file of \texttt{nx*ny}
+values, with \texttt{i1} (x) varying fastest.  It stores the bathymetry depth
+as a function of horizontal location.  During inversion:
+\begin{itemize}
+  \item cells above the bathymetry are frozen at their input parameters;
+  \item cells below the bathymetry are allowed to vary and are subject to
+    \texttt{minpar}/\texttt{maxpar} when \texttt{bound=1};
+  \item the gradient is muted above the bathymetry;
+  \item the code checks that the source is not placed below the seabed
+    (\texttt{depthmax >= source z}).
+\end{itemize}
+
+\subsection{Extended and stretched computational grid}
+The uniform input model is first enlarged by \texttt{nb} padding cells on
+every side, extending approximately \texttt{lextend} meters beyond the input
+domain using stretched outer cells.  The top padding layers are assigned
+\texttt{rho\_air}.  Resistivities/conductivities are then mapped from the
+uniform input grid to the computational GMG grid of size
+\texttt{n1 x n2 x n3} by conservative volumetric overlap averaging
+(conservative homogenization; see \texttt{doc/note\_averaging.pdf}).  The GMG
+grid is stretched away from the source location with minimum cell sizes
+\texttt{d1min}, \texttt{d2min}, and \texttt{d3min}.  For the vertical grid, the
+cells above the source are taken from the input grid plus padding and the
+cells below the source use geometric stretching.  A sufficient number of
+vertical cells must exist below the source; otherwise initialization aborts.
+
+The survey-domain consistency checks are
+\begin{verbatim}
+x1max - x1min = nx * dx
+x2max - x2min = ny * dy
+\end{verbatim}
+and source/receiver coordinates must remain within the corresponding
+\texttt{x1min/x1max}, \texttt{x2min/x2max}, and \texttt{x3min/x3max} bounds.
+When the survey bounds are not supplied they default to the input model
+bounds.
+
+\section{Source-receiver configuration}\label{sec:acquisition}
+
 The locations and orientations for every source/transmitter and receiver are written in a 6-column table. The following is an example of source table \texttt{sources.txt} where \texttt{x,y,z} are coordinates, \texttt{azimuth,dip} are orientations, \texttt{iTx} is the index of the transmitter.
 \begin{verbatim}
      x             y            z         azimuth       dip   iTx
@@ -148,9 +432,117 @@ The connections between sources and receivers (which receivers record data from 
    ...
 \end{verbatim}
 
+\subsection{Format and indexing details}
+\begin{itemize}
+  \item All three acquisition files are ASCII whitespace-delimited tables.
+        The first line is always treated as a header and skipped.
+  \item Source and receiver files contain six columns:
+        \texttt{x y z azimuth dip index}.  \texttt{azimuth} is the heading
+        (degrees) and \texttt{dip} is the pitch (degrees); they are converted
+        to radians internally.  The last column records the 1-based index of
+        each entry.  Rows are stored in file order and are associated with
+        their 1-based row number; keep the explicit index column consistent
+        with the ordering.
+  \item The source-receiver table has two columns \texttt{isrc irec}.
+        Indices are 1-based and are validated against the number of sources
+        and receivers.  Rows with the active shot index select the receivers
+        used by that rank; duplicate/unsorted ordering is preserved in the
+        receiver list for the shot.
+  \item In normal mode (\texttt{reciprocity=0}), each shot gathers the rows
+        with \texttt{isrc=shot}.  In reciprocal mode
+        (\texttt{reciprocity=1}), \texttt{shots=} selects receiver indices
+        and the rows with \texttt{irec=shot} are gathered; the physical
+        source is placed at the receiver location and the original sources
+        become receivers.  See Appendix~\ref{appendix:reciprocity} for the
+        Green's function reciprocity relations.
+  \item The source/receiver files are read completely on every rank; each
+        rank then constructs only its own source and receiver list.
+        Malformed rows, out-of-range indices, empty tables, missing files,
+        and locations outside the survey bounds cause an error and abort.
+  \item \texttt{chsrc} selects the source orientation/channel combination.
+        The example sources use an \texttt{x}-oriented antenna
+        (\texttt{Ex}) with \texttt{azimuth=30} and \texttt{dip=0}; receiver
+        azimuth/dip define a rotated acquisition coordinate system and the
+        extracted components are rotated accordingly.  For standard
+        inline/offline CSEM layouts, keep source and receiver azimuths
+        consistent with the survey geometry.
+\end{itemize}
 
-\section{Output EMF files}
+\section{Numerical workflow}\label{sec:workflow}
 
+\subsection{Forward solver}
+For each frequency, the code assembles the frequency-domain Maxwell system
+using a finite-integration discretization of the staggered grid.  The linear
+system is solved iteratively with the geometric multigrid method controlled by
+\texttt{cycleopt}, \texttt{ncycle}, \texttt{v1}, \texttt{v2}, \texttt{tol}, and
+\texttt{isemicoarsen}.  The source is a point/volume-interpolated electric
+current source injected at the acquisition source location.  After solving
+for the electric field, receiver data are extracted by trilinear interpolation
+and rotated into the receiver coordinate frame.  The magnetic field is derived
+from the discrete curl of the electric field.
+
+In \texttt{mode=0} the solver loops over all requested frequencies and writes
+synthetic data for the rank's shot.  Setting \texttt{icheck=1} additionally
+extracts full 3D electric and magnetic fields on the input uniform grid for
+diagnostics.
+
+\subsection{Objective function and gradient}
+In \texttt{mode=1} or \texttt{mode=2}, the observed data \texttt{emf\_XXXX.txt}
+are read for the rank's shot.  The code computes the data uncertainty
+$\delta d$ from \texttt{amp\_perc}, \texttt{delta\_phi},
+\texttt{noisefloorE}, and \texttt{noisefloorH}, optionally adds Gaussian noise
+(controlled by \texttt{addnoise}), and writes the actual observed data used to
+\texttt{obs\_XXXX.txt}.  For each data point within 5 skin depths of the
+source, the weighted residual is formed and the data misfit is accumulated.
+The adjoint source is injected at receiver locations and a second forward
+solve yields the adjoint field.  The data gradient with respect to log
+resistivity is assembled from the forward and adjoint electric fields, then
+converted to the parameterization selected by \texttt{idxpar}.  Gradients are
+muted above the bathymetry and inside the source/receiver mute radii
+\texttt{dsmute} and \texttt{drmute}.
+
+Model regularization adds the first-order Tikhonov term with weight
+\texttt{gamma1} and/or the total-variation term with weight \texttt{gamma2}.
+The regularization weight is multiplied by a cooling factor $0.8^{\mathrm{iter}}$
+during the inversion.  Preconditioning (\texttt{preco}) is applied to the
+descent direction: pseudo-Hessian scaling/depth preconditioning, exponential
+depth weighting, or triangle smoothing with radii \texttt{r1,r2,r3} and
+\texttt{repeat}.  The unknown vector is log-resistivity; with \texttt{bound=1},
+bounds are applied as $\log(\texttt{minpar})$ and $\log(\texttt{maxpar})$
+below the bathymetry, while cells above the bathymetry remain fixed at their
+input values.
+
+The optimizer is l-BFGS with Wolfe line searching, using memory
+\texttt{npair}, constants \texttt{c1,c2}, initial step \texttt{alpha},
+maximum trials \texttt{nls}, and maximum iterations \texttt{niter}.  If a
+line search fails, the code restores the last accepted model and stops.
+The initial data gradient is scaled once using an $L_1$ norm estimate so that
+l-BFGS receives a well-scaled objective.
+
+\subsection{Misfit and convergence diagnostics}
+The per-shot \texttt{rmse\_XXXX.txt} file stores the weighted residual
+magnitude at every receiver, channel, and frequency, along with receiver
+coordinates.  \texttt{rmse\_misfit.txt} records the global RMS misfit
+$\sqrt{2 f_{\mathrm{dat}}/n_{\mathrm{data}}}$ after each accepted model
+update (and for the initial model).  The weighted data misfit is
+$\frac{1}{2}\sum |(d_{\mathrm{obs}}-d_{\mathrm{cal}})/\delta d|^2$ summed
+over all shots, with residuals outside the 5-skin-depth cutoff omitted.
+Total misfit printed and optimized includes the data term and the
+regularization term.  All MPI ranks contribute their shot contributions via
+\texttt{MPI\_Allreduce}.
+
+In \texttt{mode=2}, the code evaluates the initial misfit and gradient once,
+writes active gradient/regularization diagnostics, and exits without an
+optimization loop.
+
+\section{Output files}\label{sec:output}
+
+\subsection{Forward modelling (\texttt{mode=0})}
+Data are written as ASCII files named \texttt{emf\_XXXX.txt}, where
+\texttt{XXXX} is the zero-padded 1-based shot index assigned to the rank
+(for example \texttt{emf\_0001.txt}).
+
+\subsubsection*{Output EMF files}
 The simulated CSEM data are stored in ASCII files. An example EM data file \verb|emf_0001.txt| from source index \texttt{0001} includes index of source and receivers (\texttt{iTx}, \texttt{iRx}), the recording channels of the receiver \texttt{chrec}, frequencies in Hz, real and imaginary part of the frequency domain data. They form a 6-column table in the following.
 \begin{verbatim}
 iTx  iRx   chrec frequency/Hz    Real{E/H}     Imag{E/H}
@@ -178,8 +570,54 @@ iTx  iRx   chrec frequency/Hz    Real{E/H}     Imag{E/H}
 ......
 \end{verbatim}
 
+The columns are \texttt{iTx} (shot index), \texttt{iRx} (1-based receiver
+index within the shot's receiver list), receiver channel name, frequency in
+Hz, and real/imaginary parts of the complex field component.  Rows are
+written in channel, frequency, receiver order.  The first line is a header.
+The same format is used for input observed data in inversion and for
+\texttt{obs\_XXXX.txt}/\texttt{syn\_XXXX.txt} diagnostics.
 
-\section{Convergence information on CSEM inversion}
+\subsubsection*{Full-field dumps}
+With \texttt{icheck=1} in \texttt{mode=0}, six binary files
+\texttt{Ex.bin}, \texttt{Ey.bin}, \texttt{Ez.bin}, \texttt{Hx.bin},
+\texttt{Hy.bin}, and \texttt{Hz.bin} are written when \texttt{verb} is active
+(by default only rank 0).  Each file contains
+\texttt{nfreq*nx*ny*nz} complex \texttt{float32} values in the order
+\texttt{[frequency][z][y][x]} (x fastest).  These files can be very large.
+
+\subsection{Inversion (\texttt{mode=1}) and gradient mode (\texttt{mode=2})}
+Input observed data must be available as \texttt{emf\_XXXX.txt} for every
+processed shot, with the same layout as forward-modelling output.  Typical
+generated files include:
+\begin{itemize}
+  \item \texttt{obs\_XXXX.txt}: observed data after the optional noise model
+        has been applied (written for each shot);
+  \item \texttt{syn\_XXXX.txt}: synthetic predicted data for the current
+        model at each function evaluation;
+  \item \texttt{rmse\_XXXX.txt}: per-shot, per-channel, per-frequency residual
+        summaries with columns \texttt{iTx iRx chrec frequency/Hz RMSE x y z};
+  \item \texttt{rmse\_misfit.txt}: global RMS misfit history versus iteration;
+  \item \texttt{iterate.txt}: optimization history when \texttt{verb=1};
+  \item \texttt{gradient\_dat\_Rv}, \texttt{gradient\_dat\_Rh}: binary
+        \texttt{float32} data-gradient files written when \texttt{verb=1};
+  \item \texttt{gradient\_tikhonov\_Rv}, \texttt{gradient\_tikhonov\_Rh}:
+        Tikhonov-gradient components when \texttt{gamma1>0} and
+        \texttt{verb=1};
+  \item \texttt{gradient\_tv\_Rv}, \texttt{gradient\_tv\_Rh}: TV-gradient
+        components when \texttt{gamma2>0} and \texttt{verb=1};
+  \item \texttt{Rh\_iteration\_XX}, \texttt{Rv\_iteration\_XX}: binary
+        \texttt{float32} resistivity snapshots written after each accepted
+        iteration when \texttt{verb=1}.  \texttt{Rh} stores the horizontal
+        field \texttt{rho11} and \texttt{Rv} stores the vertical field
+        \texttt{rho33}; each snapshot has \texttt{nx*ny*nz} values in the
+        same x-fastest layout as the input model files.
+\end{itemize}
+The diagnostic gradient files contain one block of \texttt{nx*ny*nz} values
+per inversion parameter; interpret the \texttt{Rh}/\texttt{Rv} suffixes
+together with the order given in \texttt{idxpar}, because the code writes
+parameter blocks in \texttt{npar} order in the diagnostic routines.
+
+\section{Convergence information on CSEM inversion}\label{sec:convergence}
 
 After the 3D inversion, the convergence history of the nonlinear optimization will be stored in an ASCII file named \verb|iterate.txt|.
 \begin{verbatim}
@@ -233,7 +671,195 @@ In the above example, each columns has clear meaning:
 \item \texttt{nls}: number of line search at the k-th iteration;
 \item \texttt{ngrad}: number of gradient evaluations
 \end{itemize}
+A line search failure causes the inversion to stop and leaves the last
+accepted model in the model files; \texttt{iterate.txt} is only written by
+the verbose rank(s), normally rank 0.
 
+\section{Examples and typical workflows}\label{sec:examples}
+
+\subsection{Forward modelling}
+The bundled \texttt{run\_modelling} directory contains a synthetic
+layered/air–water model and plotting/comparison scripts.  A minimal run is
+\begin{verbatim}
+cd run_modelling
+bash run.sh
+\end{verbatim}
+The run writes \texttt{emf\_0001.txt} for the single source.  To include
+multiple frequencies or receiver components, use comma-separated lists, for
+example \texttt{freqs=0.25,0.75} and \texttt{chrec=Ex,Ey,Hx,Hy}.  The source
+and receiver geometry can be regenerated with the bundled Fortran programs:
+\begin{verbatim}
+gfortran create_model.f90 && ./a.out
+gfortran create_acquisition.f90 && ./a.out
+\end{verbatim}
+Plotting and comparison scripts (including
+\texttt{plot\_tensormesh\_3d.py} and \texttt{emg3d\_test.py}) illustrate how
+to inspect the outputs and compare with external 1D/3D results.
+
+\subsection{Layered-model benchmark note}
+When comparing this example with a 1D semi-analytical code such as
+\texttt{empymod}, make the layered-model interfaces consistent with the
+finite-volume grid.  The bundled model generator assigns resistivity from
+cell-center depths with \texttt{dz=40 m}; therefore the intended
+\texttt{1500 m} interface falls at a cell center, and the gridded
+\texttt{100 ohm-m} layer effectively starts at the \texttt{1480 m} cell
+boundary.  For this bundled example, use \texttt{empymod} depths
+\texttt{[0, 1000, 1480, 1600]} to match the generated \texttt{frho} model.
+More generally, choose benchmark layer depths that lie on cell boundaries, or
+adjust the analytical reference to the grid-effective interface depths.
+(Figure 6 of the CPC publication is not correct because the grid interface
+was placed at \texttt{1500 m} instead of \texttt{1480 m}.)
+
+\subsection{Inversion workflow}
+The bundled \texttt{run\_inversion} directory demonstrates a multi-shot
+inversion with 25 sources and 25 MPI ranks:
+\begin{verbatim}
+cd run_inversion
+bash run.sh
+\end{verbatim}
+It includes observed data \texttt{emf\_XXXX.txt}, true and initial resistivity
+files (\texttt{frho}, \texttt{frho\_init}), bathymetry (\texttt{fbathy}),
+source/receiver tables, and helper scripts for generating acquisition
+geometry and inspecting layouts.  Important inversion inputs are:
+\begin{itemize}
+  \item \texttt{fbathy=} must match the input model grid and place all sources
+        in the water column;
+  \item \texttt{npar=2} with \texttt{idxpar=1,2} inverts \texttt{rho11}
+        (mirrored to \texttt{rho22}) and \texttt{rho33};
+  \item when \texttt{bound=1}, \texttt{minpar} and \texttt{maxpar} provide
+        physical resistivity bounds for cells below the bathymetry; cells
+        above the bathymetry remain fixed.
+\end{itemize}
+
+To generate synthetic observations from a known truth model and invert them:
+\begin{enumerate}
+  \item run \texttt{mode=0} in a separate directory with
+        \texttt{frho11=frho}, \texttt{frho22=frho}, \texttt{frho33=frho} to
+        create the observed \texttt{emf\_XXXX.txt} files;
+  \item copy those \texttt{emf\_XXXX.txt} files into the inversion working
+        directory (or run the inversion in the same directory after renaming
+        them appropriately);
+  \item run \texttt{mode=1} with \texttt{frho11=frho\_init},
+        \texttt{frho22=frho\_init}, \texttt{frho33=frho\_init}.
+\end{enumerate}
+Both forward modelling and inversion read/write \texttt{emf\_XXXX.txt} in the
+current directory, so preserve the observed files between runs.  The
+\texttt{run\_layered} directory provides another worked example for a layered
+model, including Python scripts to build the model and plot tensor-mesh and EM
+data results.
+
+\section{Troubleshooting, performance, and limitations}\label{sec:troubleshooting}
+
+\subsection*{Common error messages and checks}
+\begin{itemize}
+  \item \texttt{Need nx=}, \texttt{Need freqs=}, \texttt{Need frho11=}, etc.:
+        a required command-line parameter is missing.  Check exact spelling and
+        that values are supplied as \texttt{key=value}.
+  \item \texttt{size not match frho...} or \texttt{size parameter does not
+        match the file-bathy}: the binary file does not contain exactly
+        \texttt{nx*ny*nz} (or \texttt{nx*ny}) 32-bit floats.  Verify the model
+        dimensions and endian/type.
+  \item \texttt{nproc ... > nsrc\_total}: either provide a matching
+        \texttt{shots=} list, reduce the number of MPI ranks, or use
+        \texttt{reciprocity=1} where the receiver table supplies the shots.
+  \item \texttt{shots length ... must equal nproc}: the number of comma
+        separated entries in \texttt{shots=} must equal the MPI process count.
+  \item \texttt{no connections for source/receiver}: the connection table has
+        no rows matching the shot index assigned to a rank; verify
+        \texttt{src\_rec\_table.txt} and \texttt{shots=}.
+  \item \texttt{x1max-x1min!=dx*nx} or \texttt{y...}: the explicit survey
+        bounds are inconsistent with the uniform grid spacing and cell count.
+        Omit the bounds to use the model extent or adjust them to match.
+  \item \texttt{source location: ... out of domain} or
+        \texttt{receiver location: ... out of domain}: acquisition
+        coordinates fall outside the declared survey/model domain.
+  \item \texttt{n3 ... is too small} or \texttt{not enough input-grid cells
+        below source}: the stretched vertical grid needs enough cells above
+        and below the source; increase \texttt{n3} or adjust the model/grid.
+  \item \texttt{coordinate error: source placed below seabed}: the source
+        depth is greater than the maximum bathymetry depth from
+        \texttt{fbathy}.
+  \item \texttt{method=1 is not supported}: Gauss-Newton/CG is not currently
+        available; use the default \texttt{method=0} (l-BFGS).
+\end{itemize}
+
+\subsection*{Robustness and implementation notes}
+The source has been hardened in several places that previously could overflow
+buffers, read out of bounds, leak memory, or fail silently:
+\begin{itemize}
+  \item \texttt{src/acq\_init\_free.c}: source/receiver geometry arrays grow
+        dynamically instead of using fixed \texttt{5000}-element stack
+        buffers.  Acquisition files are checked for malformed lines, missing
+        files, empty tables, out-of-range source/receiver indices, and invalid
+        \texttt{shots=} assignments (including reciprocity mode).
+  \item \texttt{src/read\_write\_data.c}: observed-data parsing validates
+        \texttt{irec} as 1-based and within \texttt{[1, nrec]}, bounds
+        channel-name reads, rejects malformed lines, and checks output files.
+        Shot-based filenames use safe formatting for shot indices beyond four
+        digits.
+  \item \texttt{src/do\_modelling.c} and \texttt{src/fg\_fwi.c}: shot-based
+        output filenames use bounded formatting and checked file opens.
+  \item \texttt{src/gmg.c}: the line Gauss-Seidel y stencil clamps to
+        \texttt{n2} instead of \texttt{n1}; \texttt{n1,n2,n3 >= 2} is
+        enforced during EMF initialization.
+  \item \texttt{src/emf\_init\_free.c}: channel-name strings owned by
+        \texttt{chsrc}/\texttt{chrec} are freed together with their pointer
+        arrays.
+  \item \texttt{src/precondition.c} and \texttt{src/fg\_fwi.c}: zero-gradient
+        safeguards avoid \texttt{0/0} and \texttt{inf} scaling when the
+        gradient or preconditioned gradient vanishes.
+  \item \texttt{src/find\_index.c}, \texttt{src/create\_nugrid.c},
+        \texttt{src/cstd.c}, \texttt{src/frannor.c}, and
+        \texttt{src/triangle\_smoothing.c}: boundary clamping, bounded
+        nonlinear iteration with bisection fallback, checked array-size
+        multiplications/allocation failures, parser file-open checks and
+        token-table sizing, and warning-clean helper code were added.
+\end{itemize}
+
+\subsection*{Remaining limitations}
+\begin{itemize}
+  \item \texttt{src/fg\_fwi.c}: \texttt{Hv\_fwi} (Gauss-Newton
+        Hessian-vector product) is not implemented.  Setting \texttt{method=1}
+        fails immediately with a clear error message instead of running a
+        no-op CG solve; use the default l-BFGS method (\texttt{method=0}).
+  \item \texttt{src/gmg.c}: \texttt{gmg\_apply} rebuilds and frees coarse GMG
+        levels inside every multigrid cycle, and \texttt{gauss\_seidel}/line
+        relaxation routines allocate temporary matrices on every smoothing
+        call.  This is a major avoidable runtime and allocation hotspot for
+        large grids.
+  \item \texttt{src/fg\_fwi.c} and \texttt{src/opt.c}: gradient/optimization
+        routines repeatedly allocate large frequency/grid workspaces per
+        iteration and copy/shift l-BFGS history arrays; reusing workspace and
+        using a ring buffer would reduce memory churn.
+\end{itemize}
+
+\subsection*{Performance tips}
+\begin{itemize}
+  \item Start with \texttt{verb=0} or redirect logs on large runs; verbose
+        progress/output can dominate I/O for many frequencies/iterations.
+  \item Prefer \texttt{isemicoarsen=1} with \texttt{cycleopt=2} (the
+        defaults) unless the problem is known to need full coarsening.
+  \item The full-field dump (\texttt{icheck=1}) stores six complex volumes
+        of size \texttt{nfreq*nx*ny*nz}, which can be very large; enable it
+        only for diagnostics.
+  \item Run one MPI rank per shot and size the job to the number of shots to
+        process.  Each rank solves only its assigned shot, and all ranks sum
+        contributions only for misfit/gradient reduction.
+  \item Keep observed data files in a clean run directory when repeating
+        experiments so that forward runs do not overwrite data needed for
+        inversion.
+\end{itemize}
+
+\section*{Acknowledgements}
+Pengliang Yang acknowledges Dieter Werthm\"uller for sustained feedback
+during the development of the multigrid CSEM code and for the related
+\texttt{emg3d} ecosystem used for comparison.
+
+\section*{Contact}
+Pengliang Yang\\
+E-mail: \texttt{ypl.2100@gmail.com}
+
+\appendix
 \section{The Green's function and the reciprocity}\label{appendix:reciprocity}
 
 Assume only electrical current $J_j(x_s,\omega)=\delta(x-x_s)e_j$ where $e_j$ is the $j$-directed unit vector. We have
@@ -251,8 +877,6 @@ electrical ($E$) source. The representation theorem gives
 \begin{equation}\label{eq:green1}
   E_i =  G_{ij}^{E|E} J_j, H_i = G_{ij}^{H|E} J_j.
 \end{equation}
-
-
 
 We can do the same assuming only a magnetic source $M_j=\delta(x-x_s)e_j$: 
 $G_{ij}^{E|H}$ is the $i$th electrical ($E$)  component of Green's function 
@@ -346,7 +970,6 @@ If $J_s|_{x=x_s}=(1,0,0)^\mathrm{T}$, we have the 1st column of the matrix $G^{E
 \end{subequations}
 where the last equality comes from the reciprocity in \eqref{eq:reciprocity}. It implies that by switching the source and receiver position, we can reproduce the $E_x$, $E_y$ and $E_z$ response from the $E_x$-channel of the receiver at source position by repeating the modeling using the electrical sources at receiver location, i.e., $J_s|_{x=x_r}=(1,0,0)^\mathrm{T}$, $J_s|_{x=x_r}=(0,1,0)^\mathrm{T}$ and $J_s|_{x=x_r}=(0,0,1)^\mathrm{T}$. Similarly, we should reproduce  $-H_x$, $-H_y$ and $-H_z$ response from  the $E_x$-channel of the receiver at source position by repeating the modeling using the magnetic sources at receiver location, i.e., $M_s|_{x=x_r}=(1,0,0)^\mathrm{T}$, $M_s|_{x=x_r}=(0,1,0)^\mathrm{T}$ and $M_s|_{x=x_r}=(0,0,1)^\mathrm{T}$.
 
-
 If $J_s|_{x=x_s}=(0,1,0)^\mathrm{T}$, we have the 2nd column of the matrix $G^{E|E}$ and $G^{H|E}$ extracted from vector fields $E$ and $H$
 \begin{subequations}
   \begin{align}
@@ -379,7 +1002,5 @@ If $J_s|_{x=x_s}=(0,1,0)^\mathrm{T}$, we have the 2nd column of the matrix $G^{E
   \end{align}
 \end{subequations}
 By switching the source and receiver position, we obtain the $E_x$, $E_y$ and $E_z$ response from the $E_y$-channel of the receiver at source position by repeating the modeling placing the sources at receiver location, i.e., $J_s|_{x=x_r}=(1,0,0)^\mathrm{T}$, $J_s|_{x=x_r}=(0,1,0)^\mathrm{T}$ and $J_s|_{x=x_r}=(0,0,1)^\mathrm{T}$. Also, we obtain  $-H_x$, $-H_y$ and $-H_z$ response from  the $E_y$-channel of the receiver at source position by repeating the modeling placing the magnetic sources at receiver location, i.e., $M_s|_{x=x_r}=(1,0,0)^\mathrm{T}$, $M_s|_{x=x_r}=(0,1,0)^\mathrm{T}$ and $M_s|_{x=x_r}=(0,0,1)^\mathrm{T}$.
-
-
 
 \end{document}
