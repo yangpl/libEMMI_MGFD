@@ -726,7 +726,7 @@ void line_gauss_seidel_y(gmg_t *gmg, int lev, int iter)
 
       //initialize b and matrix A only at non-zero locations
       for(j=1; j<n2; j++){
-	jp1 = MIN(j+1, n1);
+	jp1 = MIN(j+1, n2);
 	jm1 = MAX(j-1, 0);
 
 	row_ind = 5*(j-1);
@@ -967,7 +967,7 @@ void line_gauss_seidel_y(gmg_t *gmg, int lev, int iter)
 	Ex[k][j][i] = b[row_ind+2];
 	Ez[km1][j][i] = b[row_ind+3];
 	Ez[k][j][i] = b[row_ind+4];
-	if(j<n2) Ey[k][j][i] = b[row_ind+5];
+	Ey[k][j][i] = b[row_ind+5];
       }
 
     }

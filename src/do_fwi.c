@@ -46,7 +46,7 @@ void do_fwi(acq_t *acqui, emf_t *emf)
   opt_t *opt; /* pointer for opt_t parameters */
   fwi_t *fwi;
   FILE *fp;
-  char fname[sizeof "Rv_iteration_00"];
+  char fname[64];
 
   fwi = (fwi_t*)malloc(sizeof(fwi_t));
   opt = (opt_t*)malloc(sizeof(opt_t));
@@ -62,6 +62,8 @@ void do_fwi(acq_t *acqui, emf_t *emf)
   if(!getparfloat("alpha", &opt->alpha)) opt->alpha = 1.;  /* initial step length */
   if(!getparint("bound", &opt->bound)) opt->bound = 0;/* 1 = bound on, 0 = off */
   if(!getparint("method", &opt->method)) opt->method = 0;//0=lBFGS; 1=Gauss-Newton
+  if(opt->method != 0)
+    err("method=%d is not supported: Gauss-Newton/CG requires Hv_fwi, which is not implemented; use method=0 (l-BFGS)", opt->method);
   if(!getparint("ncg", &opt->ncg)) opt->ncg = 5;//Gauss-Newton inversion
   if(!getparint("preco", &opt->preco)) opt->preco = 1;//1=precondition; 0=no precondition
   opt->verb = emf->verb; /* output message only on process 0, others remain silent */
@@ -172,13 +174,14 @@ void do_fwi(acq_t *acqui, emf_t *emf)
     for(opt->iter=0; opt->iter<opt->niter; opt->iter++){
       fwi->iter = opt->iter;
       if(opt->verb){
+	float fk_ratio = (opt->f0 != 0.) ? opt->fk/opt->f0 : 0.;
 	printf("==========================================================\n");
-	printf("# iter=%d  fk/f0=%g\n", opt->iter, opt->fk/opt->f0);
+	printf("# iter=%d  fk/f0=%g\n", opt->iter, fk_ratio);
 	opt->gk_norm=l2norm(fwi->n, opt->g);
 
 	fp=fopen("iterate.txt", "a");
 	fprintf(fp, "%3d   %3.2e  %3.2e   %3.2e  %3.2e  %3d  %4d\n", 
-		opt->iter, opt->fk, opt->fk/opt->f0, opt->gk_norm, opt->alpha, opt->ils, opt->igrad);
+		opt->iter, opt->fk, fk_ratio, opt->gk_norm, opt->alpha, opt->ils, opt->igrad);
 	fclose(fp);
 
 	if(opt->iter==0) fp=fopen("rmse_misfit.txt", "w");
@@ -202,6 +205,7 @@ void do_fwi(acq_t *acqui, emf_t *emf)
 	    lbfgs_descent1(fwi->n, opt->g, opt->q, opt->rho, opt->alp, opt->sk, opt->yk, opt);
 	    precondition(emf, fwi, opt->q);
 	    if(opt->loop1) lbfgs_descent2(fwi->n, opt->g, opt->q, opt->rho, opt->alp, opt->sk, opt->yk, opt);
+    else flipsign(fwi->n, opt->q, opt->d);
 	  }else
 	    lbfgs_descent(fwi->n, opt->g, opt->d, opt->sk, opt->yk, opt->q, opt->rho, opt->alp, opt);
 	  free1float(opt->rho);
@@ -217,13 +221,17 @@ void do_fwi(acq_t *acqui, emf_t *emf)
 
       /* not break, then line search succeeds or descent direction accepted */
       if(opt->verb) {/* print out inverted physical parameter at each iteration */
-	sprintf(fname, "Rv_iteration_%02d", opt->iter);
+	if(snprintf(fname, sizeof(fname), "Rv_iteration_%02d", opt->iter) >= (int)sizeof(fname))
+	  err("output filename too long");
 	fp=fopen(fname, "wb");
+	if(fp==NULL) err("error opening file for writing: %s", fname);
 	fwrite(&emf->rho33[0][0][0], emf->nx*emf->ny*emf->nz*sizeof(float), 1, fp);
 	fclose(fp);
 
-	sprintf(fname, "Rh_iteration_%02d", opt->iter);
+	if(snprintf(fname, sizeof(fname), "Rh_iteration_%02d", opt->iter) >= (int)sizeof(fname))
+	  err("output filename too long");
 	fp=fopen(fname, "wb");
+	if(fp==NULL) err("error opening file for writing: %s", fname);
 	fwrite(&emf->rho11[0][0][0], emf->nx*emf->ny*emf->nz*sizeof(float), 1, fp);
 	fclose(fp);
       }

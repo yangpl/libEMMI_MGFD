@@ -209,13 +209,27 @@ Zhaobo Meng, added 4D, 5D and 6D functions, 1996
 /**************** end self doc ********************************/
 #include "cstd.h"
 
+/* return nonzero if a*b overflows size_t */
+static int size_mul_overflow(size_t a, size_t b, size_t *out)
+{
+    if (a != 0 && b > ((size_t)-1)/a) {
+        errno = ENOMEM;
+        return 1;
+    }
+    *out = a*b;
+    return 0;
+}
+
 /* allocate a 1-d array */
 void *alloc1 (size_t n1, size_t size)
 {
     void *p;
+    size_t nbytes;
 
-    if ((p=malloc(n1*size))==NULL)
-	return NULL;
+    if (size_mul_overflow(n1, size, &nbytes))
+        return NULL;
+    if ((p=malloc(nbytes))==NULL)
+        return NULL;
     return p;
 }
 
@@ -223,9 +237,12 @@ void *alloc1 (size_t n1, size_t size)
 void *realloc1(void *v, size_t n1, size_t size)
 {
     void *p;
+    size_t nbytes;
 
-    if ((p=realloc(v,n1*size))==NULL)
-	return NULL;
+    if (size_mul_overflow(n1, size, &nbytes))
+        return NULL;
+    if ((p=realloc(v,nbytes))==NULL)
+        return NULL;
     return p;
 }
 
@@ -239,22 +256,29 @@ void free1 (void *p)
 void **alloc2 (size_t n1, size_t n2, size_t size)
 {
     size_t i2;
+    size_t sptr, sdata;
     void **p;
 
-    if ((p=(void**)malloc(n2*sizeof(void*)))==NULL)
-	return NULL;
-    if ((p[0]=(void*)malloc(n2*n1*size))==NULL) {
+    if (size_mul_overflow(n2, sizeof(void*), &sptr))
+        return NULL;
+    if (size_mul_overflow(n2, n1, &sdata) ||
+        size_mul_overflow(sdata, size, &sdata))
+        return NULL;
+    if ((p=(void**)malloc(sptr))==NULL)
+        return NULL;
+    if ((p[0]=(void*)malloc(sdata))==NULL) {
         free(p);
         return NULL;
     }
     for (i2=0; i2<n2; i2++)
-	p[i2] = (char*)p[0]+size*n1*i2;
+        p[i2] = (char*)p[0]+size*n1*i2;
     return p;
 }
 
 /* free a 2-d array */
 void free2 (void **p)
 {
+    if (!p) return;
     free(p[0]);
     free(p);
 }
@@ -263,15 +287,25 @@ void free2 (void **p)
 void ***alloc3 (size_t n1, size_t n2, size_t n3, size_t size)
 {
     size_t i3,i2;
+    size_t s1, s2, s3;
     void ***p;
 
-    if ((p=(void***)malloc(n3*sizeof(void**)))==NULL)
-	return NULL;
-    if ((p[0]=(void**)malloc(n3*n2*sizeof(void*)))==NULL) {
+    if (size_mul_overflow(n3, sizeof(void**), &s1))
+        return NULL;
+    if (size_mul_overflow(n3, n2, &s2) ||
+        size_mul_overflow(s2, sizeof(void*), &s2))
+        return NULL;
+    if (size_mul_overflow(n3, n2, &s3) ||
+        size_mul_overflow(s3, n1, &s3) ||
+        size_mul_overflow(s3, size, &s3))
+        return NULL;
+    if ((p=(void***)malloc(s1))==NULL)
+        return NULL;
+    if ((p[0]=(void**)malloc(s2))==NULL) {
         free(p);
         return NULL;
     }
-    if ((p[0][0]=(void*)malloc(n3*n2*n1*size))==NULL) {
+    if ((p[0][0]=(void*)malloc(s3))==NULL) {
         free(p[0]);
         free(p);
         return NULL;
@@ -280,7 +314,7 @@ void ***alloc3 (size_t n1, size_t n2, size_t n3, size_t size)
     for (i3=0; i3<n3; i3++) {
         p[i3] = p[0]+n2*i3;
         for (i2=0; i2<n2; i2++)
-	    p[i3][i2] = (char*)p[0][0]+size*n1*(i2+n2*i3);
+            p[i3][i2] = (char*)p[0][0]+size*n1*(i2+n2*i3);
     }
     return p;
 }
@@ -288,6 +322,7 @@ void ***alloc3 (size_t n1, size_t n2, size_t n3, size_t size)
 /* free a 3-d array */
 void free3 (void ***p)
 {
+    if (!p) return;
     free(p[0][0]);
     free(p[0]);
     free(p);
@@ -297,20 +332,35 @@ void free3 (void ***p)
 void ****alloc4 (size_t n1, size_t n2, size_t n3, size_t n4, size_t size)
 {
     size_t i4,i3,i2;
+    size_t s1, s2, s3, s4;
     void ****p;
 
-    if ((p=(void****)malloc(n4*sizeof(void***)))==NULL)
-	return NULL;
-    if ((p[0]=(void***)malloc(n4*n3*sizeof(void**)))==NULL) {
+    if (size_mul_overflow(n4, sizeof(void***), &s1))
+        return NULL;
+    if (size_mul_overflow(n4, n3, &s2) ||
+        size_mul_overflow(s2, sizeof(void**), &s2))
+        return NULL;
+    if (size_mul_overflow(n4, n3, &s3) ||
+        size_mul_overflow(s3, n2, &s3) ||
+        size_mul_overflow(s3, sizeof(void*), &s3))
+        return NULL;
+    if (size_mul_overflow(n4, n3, &s4) ||
+        size_mul_overflow(s4, n2, &s4) ||
+        size_mul_overflow(s4, n1, &s4) ||
+        size_mul_overflow(s4, size, &s4))
+        return NULL;
+    if ((p=(void****)malloc(s1))==NULL)
+        return NULL;
+    if ((p[0]=(void***)malloc(s2))==NULL) {
         free(p);
         return NULL;
     }
-    if ((p[0][0]=(void**)malloc(n4*n3*n2*sizeof(void*)))==NULL) {
+    if ((p[0][0]=(void**)malloc(s3))==NULL) {
         free(p[0]);
         free(p);
         return NULL;
     }
-    if ((p[0][0][0]=(void*)malloc(n4*n3*n2*n1*size))==NULL) {
+    if ((p[0][0][0]=(void*)malloc(s4))==NULL) {
         free(p[0][0]);
         free(p[0]);
         free(p);
@@ -321,8 +371,8 @@ void ****alloc4 (size_t n1, size_t n2, size_t n3, size_t n4, size_t size)
         for (i3=0; i3<n3; i3++) {
             p[i4][i3] = p[0][0]+n2*(i3+n3*i4);
             for (i2=0; i2<n2; i2++)
-		p[i4][i3][i2] = (char*)p[0][0][0]+
-		    size*n1*(i2+n2*(i3+n3*i4));
+                p[i4][i3][i2] = (char*)p[0][0][0]+
+                    size*n1*(i2+n2*(i3+n3*i4));
         }
     }
     return p;
@@ -331,6 +381,7 @@ void ****alloc4 (size_t n1, size_t n2, size_t n3, size_t n4, size_t size)
 /* free a 4-d array */
 void free4 (void ****p)
 {
+    if (!p) return;
     free(p[0][0][0]);
     free(p[0][0]);
     free(p[0]);
@@ -342,26 +393,47 @@ void free4 (void ****p)
 void *****alloc5 (size_t n1, size_t n2, size_t n3, size_t n4, size_t n5, size_t size)
 {
     size_t i5,i4,i3,i2;
+    size_t s1, s2, s3, s4, s5;
     void *****p;
 
-    if ((p=(void*****)malloc(n5*sizeof(void****)))==NULL)
-	return NULL;
-    if ((p[0]=(void****)malloc(n5*n4*sizeof(void***)))==NULL) {
+    if (size_mul_overflow(n5, sizeof(void****), &s1))
+        return NULL;
+    if (size_mul_overflow(n5, n4, &s2) ||
+        size_mul_overflow(s2, sizeof(void***), &s2))
+        return NULL;
+    if (size_mul_overflow(n5, n4, &s3) ||
+        size_mul_overflow(s3, n3, &s3) ||
+        size_mul_overflow(s3, sizeof(void**), &s3))
+        return NULL;
+    if (size_mul_overflow(n5, n4, &s4) ||
+        size_mul_overflow(s4, n3, &s4) ||
+        size_mul_overflow(s4, n2, &s4) ||
+        size_mul_overflow(s4, sizeof(void*), &s4))
+        return NULL;
+    if (size_mul_overflow(n5, n4, &s5) ||
+        size_mul_overflow(s5, n3, &s5) ||
+        size_mul_overflow(s5, n2, &s5) ||
+        size_mul_overflow(s5, n1, &s5) ||
+        size_mul_overflow(s5, size, &s5))
+        return NULL;
+    if ((p=(void*****)malloc(s1))==NULL)
+        return NULL;
+    if ((p[0]=(void****)malloc(s2))==NULL) {
         free(p);
         return NULL;
     }
-    if ((p[0][0]=(void***)malloc(n5*n4*n3*sizeof(void**)))==NULL) {
+    if ((p[0][0]=(void***)malloc(s3))==NULL) {
         free(p[0]);
         free(p);
         return NULL;
     }
-    if ((p[0][0][0]=(void**)malloc(n5*n4*n3*n2*sizeof(void*)))==NULL) {
+    if ((p[0][0][0]=(void**)malloc(s4))==NULL) {
         free(p[0][0]);
         free(p[0]);
         free(p);
         return NULL;
     }
-    if ((p[0][0][0][0]=(void*)malloc(n5*n4*n3*n2*n1*size))==NULL) {
+    if ((p[0][0][0][0]=(void*)malloc(s5))==NULL) {
         free(p[0][0][0]);
         free(p[0][0]);
         free(p[0]);
@@ -375,8 +447,8 @@ void *****alloc5 (size_t n1, size_t n2, size_t n3, size_t n4, size_t n5, size_t 
             for (i3=0; i3<n3; i3++) {
                 p[i5][i4][i3] = p[0][0][0]+n2*(i3+n3*(i4+n4*i5));
                 for (i2=0; i2<n2; i2++)
-		    p[i5][i4][i3][i2] = (char*)p[0][0][0][0]+
-			size*n1*(i2+n2*(i3+n3*(i4+n4*i5)));
+                    p[i5][i4][i3][i2] = (char*)p[0][0][0][0]+
+                        size*n1*(i2+n2*(i3+n3*(i4+n4*i5)));
             }
         }
     }
@@ -386,6 +458,7 @@ void *****alloc5 (size_t n1, size_t n2, size_t n3, size_t n4, size_t n5, size_t 
 /* free a 5-d array */
 void free5 (void *****p)
 {
+    if (!p) return;
     free(p[0][0][0][0]);
     free(p[0][0][0]);
     free(p[0][0]);
@@ -396,62 +469,88 @@ void free5 (void *****p)
 /* The following two functions were added by Zhaobo Meng, Jan. 1997*/
 /* allocate a 6-d array */
 void ******alloc6 (size_t n1, size_t n2, size_t n3, size_t n4, size_t n5, size_t n6,
-		   size_t size)
+                   size_t size)
 {
     size_t i6,i5,i4,i3,i2;
+    size_t s1, s2, s3, s4, s5, s6;
     void ******p;
 
-    if ((p=(void******)malloc(n6*sizeof(void*****)))==NULL)
+    if (size_mul_overflow(n6, sizeof(void*****), &s1))
         return NULL;
-
-    if ((p[0]=(void*****)malloc(n6*n5*sizeof(void****)))==NULL) {
-	free(p);
-	return NULL;
+    if (size_mul_overflow(n6, n5, &s2) ||
+        size_mul_overflow(s2, sizeof(void****), &s2))
+        return NULL;
+    if (size_mul_overflow(n6, n5, &s3) ||
+        size_mul_overflow(s3, n4, &s3) ||
+        size_mul_overflow(s3, sizeof(void***), &s3))
+        return NULL;
+    if (size_mul_overflow(n6, n5, &s4) ||
+        size_mul_overflow(s4, n4, &s4) ||
+        size_mul_overflow(s4, n3, &s4) ||
+        size_mul_overflow(s4, sizeof(void**), &s4))
+        return NULL;
+    if (size_mul_overflow(n6, n5, &s5) ||
+        size_mul_overflow(s5, n4, &s5) ||
+        size_mul_overflow(s5, n3, &s5) ||
+        size_mul_overflow(s5, n2, &s5) ||
+        size_mul_overflow(s5, sizeof(void*), &s5))
+        return NULL;
+    if (size_mul_overflow(n6, n5, &s6) ||
+        size_mul_overflow(s6, n4, &s6) ||
+        size_mul_overflow(s6, n3, &s6) ||
+        size_mul_overflow(s6, n2, &s6) ||
+        size_mul_overflow(s6, n1, &s6) ||
+        size_mul_overflow(s6, size, &s6))
+        return NULL;
+    if ((p=(void******)malloc(s1))==NULL)
+        return NULL;
+    if ((p[0]=(void*****)malloc(s2))==NULL) {
+        free(p);
+        return NULL;
     }
-
-    if ((p[0][0]=(void****)malloc(n6*n5*n4*sizeof(void***)))==NULL) {
-	free(p[0]);
-	free(p);
-	return NULL;
+    if ((p[0][0]=(void****)malloc(s3))==NULL) {
+        free(p[0]);
+        free(p);
+        return NULL;
     }
-    if ((p[0][0][0]=(void***)malloc(n6*n5*n4*n3*sizeof(void**)))==NULL) {
-	free(p[0][0]);
-	free(p[0]);
-	free(p);
-	return NULL;
+    if ((p[0][0][0]=(void***)malloc(s4))==NULL) {
+        free(p[0][0]);
+        free(p[0]);
+        free(p);
+        return NULL;
     }
-    if ((p[0][0][0][0]=(void**)malloc(n6*n5*n4*n3*n2*sizeof(void*)))==NULL) {
-	free(p[0][0][0]);
-	free(p[0][0]);
-	free(p[0]);
-	free(p);
-	return NULL;
+    if ((p[0][0][0][0]=(void**)malloc(s5))==NULL) {
+        free(p[0][0][0]);
+        free(p[0][0]);
+        free(p[0]);
+        free(p);
+        return NULL;
     }
-    if ((p[0][0][0][0][0]=(void*)malloc(n6*n5*n4*n3*n2*n1*size))==NULL) {
-	free(p[0][0][0][0]);
-	free(p[0][0][0]);
-	free(p[0][0]);
-	free(p[0]);
-	free(p);
-	return NULL;
+    if ((p[0][0][0][0][0]=(void*)malloc(s6))==NULL) {
+        free(p[0][0][0][0]);
+        free(p[0][0][0]);
+        free(p[0][0]);
+        free(p[0]);
+        free(p);
+        return NULL;
     }
 
     for (i6=0; i6<n6; i6++) {
-	p[i6] = p[0]+n5*i6;
-	for (i5=0; i5<n5; i5++) {
-	    p[i6][i5] = p[0][0]+n4*(i5+n5*i6);
-	    for (i4=0; i4<n4; i4++) {
-		p[i6][i5][i4] = p[0][0][0]+n3*(i4+n4*(i5+n5*i6));
-		for (i3=0; i3<n3; i3++) {
-		    p[i6][i5][i4][i3] = p[0][0][0][0]
+        p[i6] = p[0]+n5*i6;
+        for (i5=0; i5<n5; i5++) {
+            p[i6][i5] = p[0][0]+n4*(i5+n5*i6);
+            for (i4=0; i4<n4; i4++) {
+                p[i6][i5][i4] = p[0][0][0]+n3*(i4+n4*(i5+n5*i6));
+                for (i3=0; i3<n3; i3++) {
+                    p[i6][i5][i4][i3] = p[0][0][0][0]
                         +n2*(i3+n3*(i4+n4*(i5+n5*i6)));
-		    for (i2=0; i2<n2; i2++)
+                    for (i2=0; i2<n2; i2++)
                         p[i6][i5][i4][i3][i2] =
-			    (char*)p[0][0][0][0][0]+
-			    size*n1*(i2+n2*(i3+n3*(i4+n4*(i5+n5*i6))));
-		}
-	    }
-	}
+                            (char*)p[0][0][0][0][0]+
+                            size*n1*(i2+n2*(i3+n3*(i4+n4*(i5+n5*i6))));
+                }
+            }
+        }
     }
     return p;
 }
@@ -459,6 +558,7 @@ void ******alloc6 (size_t n1, size_t n2, size_t n3, size_t n4, size_t n5, size_t
 /* free a 6-d array */
 void free6 (void ******p)
 {
+    if (!p) return;
     free(p[0][0][0][0][0]);
     free(p[0][0][0][0]);
     free(p[0][0][0]);
@@ -1143,6 +1243,8 @@ int getnpar(int n, char *name, char *type, void *ptr)
 	case 'a':
 	{ char *tmpstr="";
 		tmpstr = alloc1(strlen(aval)+1,1);
+		if (tmpstr == NULL)
+		    err("out of memory parsing parameter array");
 
 		strchop(aval,tmpstr);
 		*(char**)ptr = tmpstr;
@@ -1179,7 +1281,7 @@ void checkpars( void ){
     for( j=1; j<xargc; j++){
 
 	for( i=0; i<par_count; i++ ){
-	    sprintf( buf ,"%s=" ,par_names[i] );
+	    snprintf( buf ,sizeof(buf) ,"%s=" ,par_names[i] );
 
 	    if( !strncmp( buf ,xargv[j] ,strlen(buf) ) ){
 		break;
@@ -1289,11 +1391,16 @@ static void getparinit (void)
 
     if (parfile) {
 	pffd = fopen(pfname, "r");
+	if (pffd == NULL)
+	    err("cannot open parameter file %s", pfname);
 
 	/* Get the length */
-	fseek(pffd, 0, SEEK_END);
+	if (fseek(pffd, 0, SEEK_END) != 0)
+	    err("cannot seek parameter file %s", pfname);
 
 	pflen = ftell(pffd);
+	if (pflen < 0)
+	    err("cannot determine length of parameter file %s", pfname);
 
 	rewind(pffd);
 	argstrlen += pflen;
@@ -1312,7 +1419,11 @@ static void getparinit (void)
   \*--------------------------------------------------------------------*/
 
     argstr = (char *) alloc1(argstrlen+1, 1);
-    targv = (char **) alloc1((argstrlen+1)/4,sizeof(char*));
+    /* At most ceil(pflen/2) file tokens plus xargc-1 command-line tokens. */
+    size_t targv_cap = (size_t)(argstrlen+1)/2 + (size_t)xargc + 1;
+    targv = (char **) alloc1(targv_cap,sizeof(char*));
+    if (argstr == NULL || targv == NULL)
+        err("out of memory parsing parameters");
 
     if (parfile) {
 	/* Read the parfile */
@@ -1408,6 +1519,8 @@ static void getparinit (void)
     /* Allocate space for the pointer table */
 
     argtbl = (pointer_table*) alloc1(targc, sizeof(pointer_table));
+    if (argtbl == NULL && targc > 0)
+        err("out of memory parsing parameters");
 
     /* Tabulate targv */
 

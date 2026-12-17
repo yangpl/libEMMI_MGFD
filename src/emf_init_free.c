@@ -31,7 +31,10 @@ void emf_init(emf_t *emf)
   }else{
     emf->nchsrc = 1;
     emf->chsrc = (char**)alloc1(emf->nchsrc, sizeof(void*));
-    emf->chsrc[0] = "Ex";
+    if(emf->chsrc == NULL) err("out of memory allocating chsrc");
+    emf->chsrc[0] = (char*)alloc1(sizeof("Ex"), 1);
+    if(emf->chsrc[0] == NULL) err("out of memory allocating chsrc[0]");
+    strcpy(emf->chsrc[0], "Ex");
   }
   /*-------- read active receiver channels ---------*/
   if((emf->nchrec = countparval("chrec"))!= 0) {
@@ -41,7 +44,10 @@ void emf_init(emf_t *emf)
   }else{
     emf->nchrec = 1;
     emf->chrec = (char**)alloc1(emf->nchrec, sizeof(void*));
-    emf->chrec[0]  = "Ex";
+    if(emf->chrec == NULL) err("out of memory allocating chrec");
+    emf->chrec[0] = (char*)alloc1(sizeof("Ex"), 1);
+    if(emf->chrec[0] == NULL) err("out of memory allocating chrec[0]");
+    strcpy(emf->chrec[0], "Ex");
   }
   if(emf->verb){
     printf("Active source channels:");
@@ -68,6 +74,9 @@ void emf_init(emf_t *emf)
   if(!getparint("n1", &emf->n1)) emf->n1 = 128;//make sure it is good for multigrid
   if(!getparint("n2", &emf->n2)) emf->n2 = 128;//make sure it is good for multigrid
   if(!getparint("n3", &emf->n3)) emf->n3 = 128;//make sure it is good for multigrid
+  if(emf->n1 < 2 || emf->n2 < 2 || emf->n3 < 2)
+    err("GMG grid dimensions must satisfy n1,n2,n3 >= 2 (got %d,%d,%d)",
+        emf->n1, emf->n2, emf->n3);
   if(emf->verb) {
     printf("[nx, ny, nz]=[%d, %d, %d]\n", emf->nx, emf->ny, emf->nz);
     printf("[dx, dy, dz]=[%g, %g, %g]\n", emf->dx, emf->dy, emf->dz);
@@ -137,8 +146,15 @@ void emf_init(emf_t *emf)
 
 void emf_free(emf_t *emf)
 {
-  if(emf->chsrc) free1(emf->chsrc);
-  if(emf->chrec) free1(emf->chrec);
+  int ic;
+  if(emf->chsrc) {
+    for(ic=0; ic<emf->nchsrc; ic++) free1(emf->chsrc[ic]);
+    free1(emf->chsrc);
+  }
+  if(emf->chrec) {
+    for(ic=0; ic<emf->nchrec; ic++) free1(emf->chrec[ic]);
+    free1(emf->chrec);
+  }
   free1float(emf->freqs);
   free1float(emf->omegas);
   free3float(emf->rho11);

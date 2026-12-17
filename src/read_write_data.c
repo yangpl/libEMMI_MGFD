@@ -39,23 +39,33 @@ void write_data(acq_t *acq, emf_t *emf, char *fname, _Complex float ***dcal_fd)
 void read_data(acq_t *acq, emf_t *emf)
 /*< read observed data according to shot/process index >*/
 {
-  char fname[sizeof("emf_0000.txt")];
+  char fname[64];
   int isrc, ichrec, irec, ifreq, iseof;
   float dp_re, dp_im, freq;
-  char chrec[sizeof("Ex")];
+  char chrec[32];
   FILE *fp;
 
-  sprintf(fname, "emf_%04d.txt", acq->shot_idx[iproc]);
+  if(snprintf(fname, sizeof(fname), "emf_%04d.txt", acq->shot_idx[iproc]) >= (int)sizeof(fname))
+    err("output filename too long");
   fp=fopen(fname,"r");
-  if(fp==NULL) err("error opening file for reading");
-  fscanf(fp, "%*[^\n]\n");//skip a line at the beginning of the file
+  if(fp==NULL) err("error opening file for reading: %s", fname);
+  if(fscanf(fp, "%*[^\n]\n") == EOF){
+    fclose(fp);
+    err("cannot read header from data file %s", fname);
+  }//skip a line at the beginning of the file
   while(1){
-    iseof=fscanf(fp, "%d \t %d \t %s \t %g \t %e \t %e\n",
+    iseof=fscanf(fp, "%d \t %d \t %31s \t %g \t %e \t %e\n",
 		 &isrc, &irec, chrec, &freq, &dp_re, &dp_im);
     if(iseof==EOF){
       break;
+    }else if(iseof!=6){
+      err("malformed line in data file %s", fname);
     }else{
-      if(acq->shot_idx[iproc]==isrc && irec<=acq->nrec){
+      if(acq->shot_idx[iproc]==isrc && (irec<1 || irec>acq->nrec)){
+	/* A record for the current shot has an invalid receiver index. */
+	err("receiver index %d out of range [1,%d] in data file %s",
+	    irec, acq->nrec, fname);
+      }else if(acq->shot_idx[iproc]==isrc){
 	for(ichrec=0; ichrec<emf->nchrec; ichrec++){
 	  if(strcmp(emf->chrec[ichrec], chrec)==0){
 	    for(ifreq=0; ifreq<emf->nfreq; ifreq++){
@@ -82,10 +92,11 @@ void write_rmse(acq_t *acq, emf_t *emf)
   int isrc, irec, ichrec, ifreq;
   FILE *fp;
 
-  char fname[sizeof("rmse_0000.txt")];
-  sprintf(fname, "rmse_%04d.txt", acq->shot_idx[iproc]);
+  char fname[64];
+  if(snprintf(fname, sizeof(fname), "rmse_%04d.txt", acq->shot_idx[iproc]) >= (int)sizeof(fname))
+    err("output filename too long");
   fp=fopen(fname,"w");
-  if(fp==NULL) err("error opening file for writing");
+  if(fp==NULL) err("error opening file for writing: %s", fname);
   fprintf(fp, "iTx iRx chrec frequency/Hz RMSE x y z\n");
   isrc = acq->shot_idx[iproc];//index starts from 1
   for(ichrec=0; ichrec<emf->nchrec; ichrec++){

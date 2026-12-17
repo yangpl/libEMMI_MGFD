@@ -29,7 +29,7 @@ void do_modelling(acq_t *acq, emf_t *emf)
   int ifreq, n, icheck;
   complex *x, *b;
   FILE *fp;
-  char fname[sizeof("emf_0000.txt")];
+  char fname[64];
 
   if(!getparint("icheck", &icheck)) icheck = 0;//1=check out EM field
   if(icheck){
@@ -65,28 +65,35 @@ void do_modelling(acq_t *acq, emf_t *emf)
   free1complex(b);
   regrid_free(emf);
     
-  sprintf(fname, "emf_%04d.txt", acq->shot_idx[iproc]);
+  if(snprintf(fname, sizeof(fname), "emf_%04d.txt", acq->shot_idx[iproc]) >= (int)sizeof(fname))
+    err("output filename too long");
   write_data(acq, emf, fname, emf->dcal_fd);
   
   if(icheck){
     if(emf->verb){
       n = emf->nfreq*emf->nx*emf->ny*emf->nz;
       fp = fopen("Ex.bin", "wb");
+      if(fp==NULL) err("error opening file for writing: Ex.bin");
       fwrite(&emf->E1[0][0][0][0], n*sizeof(_Complex float), 1, fp);
       fclose(fp);
       fp = fopen("Ey.bin", "wb");
+      if(fp==NULL) err("error opening file for writing: Ey.bin");
       fwrite(&emf->E2[0][0][0][0], n*sizeof(_Complex float), 1, fp);
       fclose(fp);
       fp = fopen("Ez.bin", "wb");
+      if(fp==NULL) err("error opening file for writing: Ez.bin");
       fwrite(&emf->E3[0][0][0][0], n*sizeof(_Complex float), 1, fp);
       fclose(fp);
       fp = fopen("Hx.bin", "wb");
+      if(fp==NULL) err("error opening file for writing: Hx.bin");
       fwrite(&emf->H1[0][0][0][0], n*sizeof(_Complex float), 1, fp);
       fclose(fp);
       fp = fopen("Hy.bin", "wb");
+      if(fp==NULL) err("error opening file for writing: Hy.bin");
       fwrite(&emf->H2[0][0][0][0], n*sizeof(_Complex float), 1, fp);
       fclose(fp);
       fp = fopen("Hz.bin", "wb");
+      if(fp==NULL) err("error opening file for writing: Hz.bin");
       fwrite(&emf->H3[0][0][0][0], n*sizeof(_Complex float), 1, fp);
       fclose(fp);
     }

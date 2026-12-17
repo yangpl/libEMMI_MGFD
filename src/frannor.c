@@ -82,9 +82,13 @@ static float u[]={
 };
 
 /* macro to generate a random number uni uniform on [0,1) */
-#define UNI(uni) \
-	uni = u[i]-u[j]; if (uni<0.0) uni += 1.0; u[i] = uni; \
-	if (--i<0) i = 16;  if (--j<0) j = 16
+#define UNI(uni) do { \
+	uni = u[i]-u[j]; \
+	if (uni<0.0) uni += 1.0; \
+	u[i] = uni; \
+	if (--i<0) i = 16; \
+	if (--j<0) j = 16; \
+} while (0)
 
 float
 frannor(void)

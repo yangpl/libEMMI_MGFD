@@ -63,7 +63,7 @@ void triangle_lop(int nbox, int nd, float *xx)
 void triangle_smoothing(float ***mod, int n1, int n2, int n3, int r1, int r2, int r3, int repeat)
 {
   int i, i1, i2, i3;
-  float *tmp, *tmp2;
+  float *tmp = NULL, *tmp2 = NULL;
   
   tmp = alloc1float(n2);
   if(n3>1) tmp2 = alloc1float(n3);

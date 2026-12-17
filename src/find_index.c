@@ -8,22 +8,18 @@
 int find_index(int n, float *x, float val)
 {
   /*assume x[] has been sorted ascendingly */
-  /* int i; */
-  
-  /* for(i=0; i<n; i++){ */
-  /*   if(val<x[i]) break; */
-  /* } */
+  if(n <= 1) return 0;
 
-  int low=0;
+  /* Clamp to a valid interval [k, k+1] with 0 <= k <= n-2. */
+  if(val <= x[0]) return 0;
+  if(val >= x[n-1]) return n-2;
+
+  int low = 0;
   int high = n-1;
-  int i = (low+high)/2;
-  
-  while(low<high){
-    i=(low+high)/2;
-    if(x[i]<=val) low = i;
-    if(x[i]>val) high=i;
-    if(low==high||low==high-1) break;
+  while(high-low > 1){
+    int i = low + (high-low)/2;
+    if(x[i] <= val) low = i;
+    else            high = i;
   }
-
   return low;
 }

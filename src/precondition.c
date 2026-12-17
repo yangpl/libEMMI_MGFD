@@ -46,8 +46,9 @@ void precondition(emf_t *emf, fwi_t *fwi, float *g)
       }
     }//end for k
 
-    z = sqrt(s1/s2);
-    for(k=0; k<fwi->npar; k++){
+    if(s2 > 0.){
+      z = sqrt(s1/s2);
+      for(k=0; k<fwi->npar; k++){
       for(i3=0; i3<emf->nz; i3++){
 	for(i2=0; i2<emf->ny; i2++){
 	  for(i1=0; i1<emf->nx; i1++){
@@ -56,7 +57,8 @@ void precondition(emf_t *emf, fwi_t *fwi, float *g)
 	  }//end for i1
 	}//end for i2
       }//end for i3
-    }//end for k
+      }//end for k
+    }
   }else if(fwi->preco==2){
     //depth preconditioning, see Plessix 2008 Inverse Problems
     skin_depth = sqrt(2./(emf->omegas[0]*mu0));//consider rho_ref=1 Ohm-m

@@ -46,7 +46,7 @@ void fg_fwi_init(acq_t *acq_, emf_t *emf_, fwi_t *fwi_)
   float tmp;
   char *fbathy;
   FILE *fp;
-  char fname[sizeof("delta_0000.txt")];
+  char fname[64];
   
   acq = acq_;
   emf = emf_;
@@ -109,7 +109,8 @@ void fg_fwi_init(acq_t *acq_, emf_t *emf_, fwi_t *fwi_)
     printf("addnoise=%d, target rmse=%e\n", emf->addnoise, sqrt(fwi->mse/n));
   }
 
-  sprintf(fname, "obs_%04d.txt", acq->shot_idx[iproc]);
+  if(snprintf(fname, sizeof(fname), "obs_%04d.txt", acq->shot_idx[iproc]) >= (int)sizeof(fname))
+    err("output filename too long");
   write_data(acq, emf, fname, emf->dobs_fd);
 
   fwi->xref = alloc1float(fwi->n);
@@ -144,7 +145,7 @@ float fg_fwi(float *xx, float *g)
   _Complex float ****E1a, ****E2a, ****E3a;
   complex *x, *b;
   FILE *fp;
-  char fname[sizeof("rmse_0000.txt")];
+  char fname[64];
   
   //convert from logorithmic parameters to physical parameters
   emf->rhomin = exp(xx[0]);
@@ -200,7 +201,8 @@ float fg_fwi(float *xx, float *g)
     gmg_free();
   }
   regrid_free(emf);
-  sprintf(fname, "syn_%04d.txt", acq->shot_idx[iproc]);
+  if(snprintf(fname, sizeof(fname), "syn_%04d.txt", acq->shot_idx[iproc]) >= (int)sizeof(fname))
+    err("output filename too long");
   write_data(acq, emf, fname, emf->dcal_fd);
   
   if(emf->verb) printf("------step 2: compute fcost + adjoint source---------\n");
@@ -302,7 +304,10 @@ float fg_fwi(float *xx, float *g)
       s1 += fabs(xx[k]);
       s2 += fabs(g[k]);
     }
-    fwi->alpha = 2e-3*s1/s2;
+    if(s2 > 0.)
+      fwi->alpha = 2e-3*s1/s2;
+    else
+      fwi->alpha = 1.;
     if(emf->verb) printf("|x|_1=%g, |g|_1=%g, scaling=%g\n", s1, s2, fwi->alpha);
   }
   for(k=0; k<fwi->n; k++) g[k] *= fwi->alpha;
@@ -316,5 +321,6 @@ float fg_fwi(float *xx, float *g)
 void Hv_fwi(float *x, float *v, float *Hv)
 /*< compute Gauss-Newton Hessian vector product for EM FWI >*/
 {
-
+  (void)x; (void)v; (void)Hv;
+  err("Hv_fwi is not implemented; Gauss-Newton/CG inversion is unavailable");
 }
