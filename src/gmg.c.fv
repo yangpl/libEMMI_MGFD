@@ -1,5 +1,7 @@
 /* Solving 3D diffusive Maxwell equation using geometric multigrid method
- * It uses finite volume discretization. Its solution is inaccurate however.
+ * It uses a conservative finite-volume discretization on the staggered grid:
+ * cell-centered material coefficients, explicit face areas and dual control
+ * volumes.
  *------------------------------------------------------------------------
  * Copyright (c) 2020-2022 Harbin Institute of Technology. All rights reserved.
  * Author: Pengliang Yang 
@@ -112,6 +114,32 @@ void ilu0_solve(complex *A, complex *b, int n)
 }
 
 
+
+/* Face-averaged inverse relative permeability for the finite-volume flux.
+ * invmur stores the unweighted cell-centered 1/mu_r.  On a nonuniform grid
+ * the face value is weighted by the primal cell thickness on the two sides
+ * of the face. */
+static inline double fv_mu_x(double ***mu, const double *ds,
+                             int k1, int j1, int i1, int k2, int j2, int i2)
+{
+  return (mu[k1][j1][i1]*ds[i1] + mu[k2][j2][i2]*ds[i2])/(ds[i1] + ds[i2]);
+}
+static inline double fv_mu_y(double ***mu, const double *ds,
+                             int k1, int j1, int i1, int k2, int j2, int i2)
+{
+  return (mu[k1][j1][i1]*ds[j1] + mu[k2][j2][i2]*ds[j2])/(ds[j1] + ds[j2]);
+}
+static inline double fv_mu_z(double ***mu, const double *ds,
+                             int k1, int j1, int i1, int k2, int j2, int i2)
+{
+  return (mu[k1][j1][i1]*ds[k1] + mu[k2][j2][i2]*ds[k2])/(ds[k1] + ds[k2]);
+}
+
+/* The finite-volume stencil uses cell-centered material coefficients.
+ * Face fluxes are multiplied by explicit dual-cell face areas (obtained from
+ * the primal widths), reaction terms are integrated over the dual control
+ * volume, and the divergence is taken across the dual cell width.
+ */
 /*< smoothing by pointwise lexicographic Gauss-Seidel relaxation sweep >*/
 void gauss_seidel(gmg_t *gmg, int lev, int iter)
 {
@@ -126,7 +154,9 @@ void gauss_seidel(gmg_t *gmg, int lev, int iter)
   complex ***bx, ***by, ***bz;
   double ***sigma11, ***sigma22, ***sigma33, ***invmur;
   double sigma11_, sigma22_, sigma33_;
-  double m1, m2, m3, m4;
+  double mu1, mu2, mu3, mu4;
+  double w1, w2, w3, w4;
+  double vol;
   complex **A, *b;
   
   n1 = gmg[lev].n1;
@@ -151,6 +181,7 @@ void gauss_seidel(gmg_t *gmg, int lev, int iter)
   
   A = alloc2complex(6, 6);
   b = alloc1complex(6);
+  
   int kbeg, kend, kstep, jbeg, jend, jstep, ibeg, iend, istep;
   if(iter%2==1){
     kbeg = n3-1; kend = 0;  kstep = -1;
@@ -186,139 +217,145 @@ void gauss_seidel(gmg_t *gmg, int lev, int iter)
 	*/  
 	//===================================================================
 	//Ex(I-1,j,k)
-	sigma11_ = 0.25*(sigma11[k][j][im1] + sigma11[k][jm1][im1] + sigma11[km1][j][im1] + sigma11[km1][jm1][im1]);
+	sigma11_ = 0.25*(sigma11[k][j][im1]*d1s[im1]*d2s[j]*d3s[k] + sigma11[k][jm1][im1]*d1s[im1]*d2s[jm1]*d3s[k] + sigma11[km1][j][im1]*d1s[im1]*d2s[j]*d3s[km1] + sigma11[km1][jm1][im1]*d1s[im1]*d2s[jm1]*d3s[km1]);
 	t1 = (Ey[k][j][i] - Ey[k][j][im1])/d1s[im1] - (Ex[k][jp1][im1] - Ex[k][j][im1])/d2s[j];//\partial_x Ey - \partial_y Ex
 	t2 = (Ey[k][jm1][i] - Ey[k][jm1][im1])/d1s[im1] - (Ex[k][j][im1] - Ex[k][jm1][im1])/d2s[jm1];//\partial_x Ey - \partial_y Ex
 	t3 = (Ex[kp1][j][im1] - Ex[k][j][im1])/d3s[k] - (Ez[k][j][i] - Ez[k][j][im1])/d1s[im1];//\partial_z Ex - \partial_x Ez
 	t4 = (Ex[k][j][im1] - Ex[km1][j][im1])/d3s[km1] - (Ez[km1][j][i] - Ez[km1][j][im1])/d1s[im1];//\partial_z Ex - \partial_x Ez
-	m1 = 0.5*(invmur[k][j][im1] + invmur[km1][j][im1]);//Hz(I-1,J,k)
-	m2 = 0.5*(invmur[k][jm1][im1] + invmur[km1][jm1][im1]);//Hz(I-1,J-1,k)
-	m3 = 0.5*(invmur[k][j][im1] + invmur[k][jm1][im1]);//Hy(I-1,j,K)
-	m4 = 0.5*(invmur[km1][j][im1] + invmur[km1][jm1][im1]);//Hy(I-1,j,K-1)
-	t1 *= m1;
-	t2 *= m2;
-	t3 *= m3;
-	t4 *= m4;
-	Ax =  ((t1-t2)/d2[j] - (t3-t4)/d3[k]) - I_omega_mu0*sigma11_*Ex[k][j][im1];
+	vol = d1s[im1]*d2[j]*d3[k];
+	mu1 = fv_mu_z(invmur, d3s, k, j, im1, km1, j, im1);
+	w1 = mu1*vol/d2[j];
+	mu2 = fv_mu_z(invmur, d3s, k, jm1, im1, km1, jm1, im1);
+	w2 = mu2*vol/d2[j];
+	mu3 = fv_mu_y(invmur, d2s, k, j, im1, k, jm1, im1);
+	w3 = mu3*vol/d3[k];
+	mu4 = fv_mu_y(invmur, d2s, km1, j, im1, km1, jm1, im1);
+	w4 = mu4*vol/d3[k];
+	Ax = (w1*t1 - w2*t2 - w3*t3 + w4*t4) - I_omega_mu0*sigma11_*Ex[k][j][im1];
 	b[0] = bx[k][j][im1] - Ax;
-	A[0][0] = (m1/d2s[j] + m2/d2s[jm1])/d2[j] + (m3/d3s[k] + m4/d3s[km1])/d3[k] - I_omega_mu0*sigma11_;//coeffient for Ex(I-1,j,k)
+	A[0][0] = (w1/(d2s[j]) + w2/(d2s[jm1])) + (w3/(d3s[k]) + w4/(d3s[km1])) - I_omega_mu0*sigma11_;//coeffient for Ex(I-1,j,k)
 	A[0][1] = 0;//coefficient for Ex(I,j,k)
-	A[0][2] = -m2/(d1s[im1]*d2[j]);//coefficient for Ey(i,J-1,k)
-	A[0][3] = m1/(d1s[im1]*d2[j]);//coefficient for Ey(i,J,k)
-	A[0][4] = -m4/(d1s[im1]*d3[k]);//coefficient for Ez(i,j,K-1)
-	A[0][5] = m3/(d1s[im1]*d3[k]);//coefficient for Ez(i,j,K)
+	A[0][2] = -w2/(d1s[im1]);//coefficient for Ey(i,J-1,k)
+	A[0][3] = w1/(d1s[im1]);//coefficient for Ey(i,J,k)
+	A[0][4] = -w4/(d1s[im1]);//coefficient for Ez(i,j,K-1)
+	A[0][5] = w3/(d1s[im1]);//coefficient for Ez(i,j,K)
 	//Ex(I,j,k)
-	sigma11_ = 0.25*(sigma11[k][j][i] + sigma11[k][jm1][i] + sigma11[km1][j][i] + sigma11[km1][jm1][i]);
+	sigma11_ = 0.25*(sigma11[k][j][i]*d1s[i]*d2s[j]*d3s[k] + sigma11[k][jm1][i]*d1s[i]*d2s[jm1]*d3s[k] + sigma11[km1][j][i]*d1s[i]*d2s[j]*d3s[km1] + sigma11[km1][jm1][i]*d1s[i]*d2s[jm1]*d3s[km1]);
 	t1 = (Ey[k][j][ip1] - Ey[k][j][i])/d1s[i] - (Ex[k][jp1][i] - Ex[k][j][i])/d2s[j];//\partial_x Ey - \partial_y Ex
 	t2 = (Ey[k][jm1][ip1] - Ey[k][jm1][i])/d1s[i] - (Ex[k][j][i] - Ex[k][jm1][i])/d2s[jm1];//\partial_x Ey - \partial_y Ex
 	t3 = (Ex[kp1][j][i] - Ex[k][j][i])/d3s[k] - (Ez[k][j][ip1] - Ez[k][j][i])/d1s[i];//\partial_z Ex - \partial_x Ez
 	t4 = (Ex[k][j][i] - Ex[km1][j][i])/d3s[km1] - (Ez[km1][j][ip1] - Ez[km1][j][i])/d1s[i];//\partial_z Ex - \partial_x Ez
-	m1 = 0.5*(invmur[k][j][i] + invmur[km1][j][i]);//Hz(I,J,k)
-	m2 = 0.5*(invmur[k][jm1][i] + invmur[km1][jm1][i]);//Hz(I,J-1,k)
-	m3 = 0.5*(invmur[k][j][i] + invmur[k][jm1][i]);//Hy(I,j,K)
-	m4 = 0.5*(invmur[km1][j][i] + invmur[km1][jm1][i]);//Hy(I,j,K-1)
-	t1 *= m1;
-	t2 *= m2;
-	t3 *= m3;
-	t4 *= m4;
-	Ax = ((t1-t2)/d2[j] - (t3-t4)/d3[k]) - I_omega_mu0*sigma11_*Ex[k][j][i];
+	vol = d1s[i]*d2[j]*d3[k];
+	mu1 = fv_mu_z(invmur, d3s, k, j, i, km1, j, i);
+	w1 = mu1*vol/d2[j];
+	mu2 = fv_mu_z(invmur, d3s, k, jm1, i, km1, jm1, i);
+	w2 = mu2*vol/d2[j];
+	mu3 = fv_mu_y(invmur, d2s, k, j, i, k, jm1, i);
+	w3 = mu3*vol/d3[k];
+	mu4 = fv_mu_y(invmur, d2s, km1, j, i, km1, jm1, i);
+	w4 = mu4*vol/d3[k];
+	Ax = (w1*t1 - w2*t2 - w3*t3 + w4*t4) - I_omega_mu0*sigma11_*Ex[k][j][i];
 	b[1] = bx[k][j][i] - Ax;
 	A[1][0] = 0;//coeffient for Ex(I-1,j,k)
-	A[1][1] = (m1/d2s[j] + m2/d2s[jm1])/d2[j] + (m3/d3s[k] + m4/d3s[km1])/d3[k] - I_omega_mu0*sigma11_;//coefficient for Ex(I,j,k)
-	A[1][2] = m2/(d1s[i]*d2[j]);//coefficient for Ey(i,J-1,k)
-	A[1][3] = -m1/(d1s[i]*d2[j]);//coefficient for Ey(i,J,k)
-	A[1][4] = m4/(d1s[i]*d3[k]);//coefficient for Ez(i,j,K-1)
-	A[1][5] = -m3/(d1s[i]*d3[k]);//coefficient for Ez(i,j,K)
+	A[1][1] = (w1/(d2s[j]) + w2/(d2s[jm1])) + (w3/(d3s[k]) + w4/(d3s[km1])) - I_omega_mu0*sigma11_;//coefficient for Ex(I,j,k)
+	A[1][2] = w2/(d1s[i]);//coefficient for Ey(i,J-1,k)
+	A[1][3] = -w1/(d1s[i]);//coefficient for Ey(i,J,k)
+	A[1][4] = w4/(d1s[i]);//coefficient for Ez(i,j,K-1)
+	A[1][5] = -w3/(d1s[i]);//coefficient for Ez(i,j,K)
 
 	//Ey(i,J-1,k)
-	sigma22_ = 0.25*(sigma22[k][jm1][i] + sigma22[k][jm1][im1] + sigma22[km1][jm1][i] + sigma22[km1][jm1][im1]);
+	sigma22_ = 0.25*(sigma22[k][jm1][i]*d1s[i]*d2s[jm1]*d3s[k] + sigma22[k][jm1][im1]*d1s[im1]*d2s[jm1]*d3s[k] + sigma22[km1][jm1][i]*d1s[i]*d2s[jm1]*d3s[km1] + sigma22[km1][jm1][im1]*d1s[im1]*d2s[jm1]*d3s[km1]);
 	t1 = (Ez[k][j][i]-Ez[k][jm1][i])/d2s[jm1] - (Ey[kp1][jm1][i]-Ey[k][jm1][i])/d3s[k];//\partial_y Ez - \partial_z Ey
 	t2 = (Ez[km1][j][i]-Ez[km1][jm1][i])/d2s[jm1] - (Ey[k][jm1][i]-Ey[km1][jm1][i])/d3s[km1];//\partial_y Ez - \partial_z Ey
 	t3 = (Ey[k][jm1][ip1]-Ey[k][jm1][i])/d1s[i] - (Ex[k][j][i]-Ex[k][jm1][i])/d2s[jm1];//\partial_x Ey - \partial_y Ex
 	t4 = (Ey[k][jm1][i]-Ey[k][jm1][im1])/d1s[im1] - (Ex[k][j][im1]-Ex[k][jm1][im1])/d2s[jm1];//\partial_x Ey - \partial_y Ex
-	m1 = 0.5*(invmur[k][jm1][i] + invmur[k][jm1][im1]);//Hx(i,J-1,K)
-	m2 = 0.5*(invmur[km1][jm1][i] + invmur[km1][jm1][im1]);//Hx(i,J-1,K-1)
-	m3 = 0.5*(invmur[k][jm1][i] + invmur[km1][jm1][i]);//Hz(I,J-1,k)
-	m4 = 0.5*(invmur[k][jm1][im1] + invmur[km1][jm1][im1]);//Hz(I-1,J-1,k)
-	t1 *= m1;
-	t2 *= m2;
-	t3 *= m3;
-	t4 *= m4;
-	Ax = ((t1-t2)/d3[k] - (t3-t4)/d1[i]) - I_omega_mu0*sigma22_*Ey[k][jm1][i];
+	vol = d1[i]*d2s[jm1]*d3[k];
+	mu1 = fv_mu_x(invmur, d1s, k, jm1, i, k, jm1, im1);
+	w1 = mu1*vol/d3[k];
+	mu2 = fv_mu_x(invmur, d1s, km1, jm1, i, km1, jm1, im1);
+	w2 = mu2*vol/d3[k];
+	mu3 = fv_mu_z(invmur, d3s, k, jm1, i, km1, jm1, i);
+	w3 = mu3*vol/d1[i];
+	mu4 = fv_mu_z(invmur, d3s, k, jm1, im1, km1, jm1, im1);
+	w4 = mu4*vol/d1[i];
+	Ax = (w1*t1 - w2*t2 - w3*t3 + w4*t4) - I_omega_mu0*sigma22_*Ey[k][jm1][i];
 	b[2] = by[k][jm1][i] - Ax;
-	A[2][0] = -m4/(d2s[jm1]*d1[i]);//coefficient for Ex(I-1,j,k)
-	A[2][1] = m3/(d2s[jm1]*d1[i]);//coefficient for Ex(I,j,k)
-	A[2][2] = (m1/d3s[k] + m2/d3s[km1])/d3[k] + (m3/d1s[i] + m4/d1s[im1])/d1[i] - I_omega_mu0*sigma22_;//coefficient for Ey(i,J-1,k)
+	A[2][0] = -w4/(d2s[jm1]);//coefficient for Ex(I-1,j,k)
+	A[2][1] = w3/(d2s[jm1]);//coefficient for Ex(I,j,k)
+	A[2][2] = (w1/(d3s[k]) + w2/(d3s[km1])) + (w3/(d1s[i]) + w4/(d1s[im1])) - I_omega_mu0*sigma22_;//coefficient for Ey(i,J-1,k)
 	A[2][3] = 0;//coefficient for Ey(i,J,k)
-	A[2][4] = -m2/(d2s[jm1]*d3[k]);//coefficient for Ez(i,j,K-1)
-	A[2][5] = m1/(d2s[jm1]*d3[k]);//coefficient for Ez(i,j,K)
+	A[2][4] = -w2/(d2s[jm1]);//coefficient for Ez(i,j,K-1)
+	A[2][5] = w1/(d2s[jm1]);//coefficient for Ez(i,j,K)
 	//Ey(i,J,k)
-	sigma22_ = 0.25*(sigma22[k][j][i] + sigma22[k][j][im1] + sigma22[km1][j][i] + sigma22[km1][j][im1]);
+	sigma22_ = 0.25*(sigma22[k][j][i]*d1s[i]*d2s[j]*d3s[k] + sigma22[k][j][im1]*d1s[im1]*d2s[j]*d3s[k] + sigma22[km1][j][i]*d1s[i]*d2s[j]*d3s[km1] + sigma22[km1][j][im1]*d1s[im1]*d2s[j]*d3s[km1]);
 	t1 = (Ez[k][jp1][i]-Ez[k][j][i])/d2s[j] - (Ey[kp1][j][i]-Ey[k][j][i])/d3s[k];//\partial_y Ez - \partial_z Ey
 	t2 = (Ez[km1][jp1][i]-Ez[km1][j][i])/d2s[j] - (Ey[k][j][i]-Ey[km1][j][i])/d3s[km1];//\partial_y Ez - \partial_z Ey
 	t3 = (Ey[k][j][ip1]-Ey[k][j][i])/d1s[i] - (Ex[k][jp1][i]-Ex[k][j][i])/d2s[j];//\partial_x Ey - \partial_y Ex
 	t4 = (Ey[k][j][i]-Ey[k][j][im1])/d1s[im1] - (Ex[k][jp1][im1]-Ex[k][j][im1])/d2s[j];//\partial_x Ey - \partial_y Ex
-	m1 = 0.5*(invmur[k][j][i] + invmur[k][j][im1]);//Hx(i,J,K)
-	m2 = 0.5*(invmur[km1][j][i] + invmur[km1][j][im1]);//Hx(i,J,K-1)
-	m3 = 0.5*(invmur[k][j][i] + invmur[km1][j][i]);//Hz(I,J,k)
-	m4 = 0.5*(invmur[k][j][im1] + invmur[km1][j][im1]);//Hz(I-1,J,k)
-	t1 *= m1;
-	t2 *= m2;
-	t3 *= m3;
-	t4 *= m4;
-	Ax = ((t1-t2)/d3[k] - (t3-t4)/d1[i]) - I_omega_mu0*sigma22_*Ey[k][j][i];
+	vol = d1[i]*d2s[j]*d3[k];
+	mu1 = fv_mu_x(invmur, d1s, k, j, i, k, j, im1);
+	w1 = mu1*vol/d3[k];
+	mu2 = fv_mu_x(invmur, d1s, km1, j, i, km1, j, im1);
+	w2 = mu2*vol/d3[k];
+	mu3 = fv_mu_z(invmur, d3s, k, j, i, km1, j, i);
+	w3 = mu3*vol/d1[i];
+	mu4 = fv_mu_z(invmur, d3s, k, j, im1, km1, j, im1);
+	w4 = mu4*vol/d1[i];
+	Ax = (w1*t1 - w2*t2 - w3*t3 + w4*t4) - I_omega_mu0*sigma22_*Ey[k][j][i];
 	b[3] = by[k][j][i] - Ax;
-	A[3][0] = m4/(d2s[j]*d1[i]);//coefficient for Ex(I-1,j,k)
-	A[3][1] = -m3/(d2s[j]*d1[i]);//coefficient for Ex(I,j,k)
+	A[3][0] = w4/(d2s[j]);//coefficient for Ex(I-1,j,k)
+	A[3][1] = -w3/(d2s[j]);//coefficient for Ex(I,j,k)
 	A[3][2] = 0;//coefficient for Ey(i,J-1,k)
-	A[3][3] = (m1/d3s[k] + m2/d3s[km1])/d3[k] + (m3/d1s[i] + m4/d1s[im1])/d1[i] - I_omega_mu0*sigma22_;//coefficient for Ey(i,J,k)
-	A[3][4] = m2/(d2s[j]*d3[k]);//coefficient for Ez(i,j,K-1)
-	A[3][5] = -m1/(d2s[j]*d3[k]);//coefficient for Ez(i,j,K)
+	A[3][3] = (w1/(d3s[k]) + w2/(d3s[km1])) + (w3/(d1s[i]) + w4/(d1s[im1])) - I_omega_mu0*sigma22_;//coefficient for Ey(i,J,k)
+	A[3][4] = w2/(d2s[j]);//coefficient for Ez(i,j,K-1)
+	A[3][5] = -w1/(d2s[j]);//coefficient for Ez(i,j,K)
 	
 	//Ez(i,j,K-1)
-	sigma33_ = 0.25*(sigma33[km1][j][i] + sigma33[km1][j][im1] + sigma33[km1][jm1][i] + sigma33[km1][jm1][im1]);
+	sigma33_ = 0.25*(sigma33[km1][j][i]*d1s[i]*d2s[j]*d3s[km1] + sigma33[km1][j][im1]*d1s[im1]*d2s[j]*d3s[km1] + sigma33[km1][jm1][i]*d1s[i]*d2s[jm1]*d3s[km1] + sigma33[km1][jm1][im1]*d1s[im1]*d2s[jm1]*d3s[km1]);
 	t1 = (Ex[k][j][i]-Ex[km1][j][i])/d3s[km1] - (Ez[km1][j][ip1]-Ez[km1][j][i])/d1s[i];//\partial_z Ex - \partial_x Ez
 	t2 = (Ex[k][j][im1]-Ex[km1][j][im1])/d3s[km1] - (Ez[km1][j][i]-Ez[km1][j][im1])/d1s[im1];//\partial_z Ex - \partial_x Ez
 	t3 = (Ez[km1][jp1][i]-Ez[km1][j][i])/d2s[j] - (Ey[k][j][i]-Ey[km1][j][i])/d3s[km1];//\partial_y Ez - \partial_z Ey
 	t4 = (Ez[km1][j][i]-Ez[km1][jm1][i])/d2s[jm1] - (Ey[k][jm1][i]-Ey[km1][jm1][i])/d3s[km1];//\partial_y Ez - \partial_z Ey
-	m1 = 0.5*(invmur[km1][j][i] + invmur[km1][jm1][i]);//Hy(I,j,K-1)
-	m2 = 0.5*(invmur[km1][j][im1] + invmur[km1][jm1][im1]);//Hy(I-1,j,K-1)
-	m3 = 0.5*(invmur[km1][j][i] + invmur[km1][j][im1]);//Hx(i,J,K-1)
-	m4 = 0.5*(invmur[km1][jm1][i] + invmur[km1][jm1][im1]);//Hx(i,J-1,K-1)
-	t1 *= m1;
-	t2 *= m2;
-	t3 *= m3;
-	t4 *= m4;
-	Ax = ((t1-t2)/d1[i] - (t3-t4)/d2[j]) - I_omega_mu0*sigma33_*Ez[km1][j][i];
+	vol = d1[i]*d2[j]*d3s[km1];
+	mu1 = fv_mu_y(invmur, d2s, km1, j, i, km1, jm1, i);
+	w1 = mu1*vol/d1[i];
+	mu2 = fv_mu_y(invmur, d2s, km1, j, im1, km1, jm1, im1);
+	w2 = mu2*vol/d1[i];
+	mu3 = fv_mu_x(invmur, d1s, km1, j, i, km1, j, im1);
+	w3 = mu3*vol/d2[j];
+	mu4 = fv_mu_x(invmur, d1s, km1, jm1, i, km1, jm1, im1);
+	w4 = mu4*vol/d2[j];
+	Ax = (w1*t1 - w2*t2 - w3*t3 + w4*t4) - I_omega_mu0*sigma33_*Ez[km1][j][i];
 	b[4] = bz[km1][j][i] - Ax;
-	A[4][0] = -m2/(d3s[km1]*d1[i]);//coefficient for Ex(I-1,j,k)
-	A[4][1] = m1/(d3s[km1]*d1[i]);//coefficient for Ex(I,j,k)
-	A[4][2] = -m4/(d3s[km1]*d2[j]);//coefficient for Ey(i,J-1,k)
-	A[4][3] = m3/(d3s[km1]*d2[j]);//coefficient for Ey(i,J,k)
-	A[4][4] = (m1/d1s[i] + m2/d1s[im1])/d1[i] + (m3/d2s[j] + m4/d2s[jm1])/d2[j] - I_omega_mu0*sigma33_;//coefficient for Ez(i,j,K-1)
+	A[4][0] = -w2/(d3s[km1]);//coefficient for Ex(I-1,j,k)
+	A[4][1] = w1/(d3s[km1]);//coefficient for Ex(I,j,k)
+	A[4][2] = -w4/(d3s[km1]);//coefficient for Ey(i,J-1,k)
+	A[4][3] = w3/(d3s[km1]);//coefficient for Ey(i,J,k)
+	A[4][4] = (w1/(d1s[i]) + w2/(d1s[im1])) + (w3/(d2s[j]) + w4/(d2s[jm1])) - I_omega_mu0*sigma33_;//coefficient for Ez(i,j,K-1)
 	A[4][5] = 0;//coefficient for Ez(i,j,K)
 	//Ez(i,j,K)
-	sigma33_ = 0.25*(sigma33[k][j][i] + sigma33[k][j][im1] + sigma33[k][jm1][i] + sigma33[k][jm1][im1]);
+	sigma33_ = 0.25*(sigma33[k][j][i]*d1s[i]*d2s[j]*d3s[k] + sigma33[k][j][im1]*d1s[im1]*d2s[j]*d3s[k] + sigma33[k][jm1][i]*d1s[i]*d2s[jm1]*d3s[k] + sigma33[k][jm1][im1]*d1s[im1]*d2s[jm1]*d3s[k]);
 	t1 = (Ex[kp1][j][i]-Ex[k][j][i])/d3s[k] - (Ez[k][j][ip1]-Ez[k][j][i])/d1s[i];//\partial_z Ex - \partial_x Ez
 	t2 = (Ex[kp1][j][im1]-Ex[k][j][im1])/d3s[k] - (Ez[k][j][i]-Ez[k][j][im1])/d1s[im1];//\partial_z Ex - \partial_x Ez
 	t3 = (Ez[k][jp1][i]-Ez[k][j][i])/d2s[j] - (Ey[kp1][j][i]-Ey[k][j][i])/d3s[k];//\partial_y Ez - \partial_z Ey
 	t4 = (Ez[k][j][i]-Ez[k][jm1][i])/d2s[jm1] - (Ey[kp1][jm1][i]-Ey[k][jm1][i])/d3s[k];//\partial_y Ez - \partial_z Ey
-	m1 = 0.5*(invmur[k][j][i] + invmur[k][jm1][i]);//Hy(I,j,K)
-	m2 = 0.5*(invmur[k][j][im1] + invmur[k][jm1][im1]);//Hy(I-1,j,K)
-	m3 = 0.5*(invmur[k][j][i] + invmur[k][j][im1]);//Hx(i,J,K)
-	m4 = 0.5*(invmur[k][jm1][i] + invmur[k][jm1][im1]);//Hx(i,J-1,K)
-	t1 *= m1;
-	t2 *= m2;
-	t3 *= m3;
-	t4 *= m4;
-	Ax = ((t1-t2)/d1[i] - (t3-t4)/d2[j]) - I_omega_mu0*sigma33_*Ez[k][j][i];
+	vol = d1[i]*d2[j]*d3s[k];
+	mu1 = fv_mu_y(invmur, d2s, k, j, i, k, jm1, i);
+	w1 = mu1*vol/d1[i];
+	mu2 = fv_mu_y(invmur, d2s, k, j, im1, k, jm1, im1);
+	w2 = mu2*vol/d1[i];
+	mu3 = fv_mu_x(invmur, d1s, k, j, i, k, j, im1);
+	w3 = mu3*vol/d2[j];
+	mu4 = fv_mu_x(invmur, d1s, k, jm1, i, k, jm1, im1);
+	w4 = mu4*vol/d2[j];
+	Ax = (w1*t1 - w2*t2 - w3*t3 + w4*t4) - I_omega_mu0*sigma33_*Ez[k][j][i];
 	b[5] = bz[k][j][i] - Ax;
-	A[5][0] = m2/(d3s[k]*d1[i]);//coefficient for Ex(I-1,j,k)
-	A[5][1] = -m1/(d3s[k]*d1[i]);//coefficient for Ex(I,j,k)
-	A[5][2] = m4/(d3s[k]*d2[j]);//coefficient for Ey(i,J-1,k)
-	A[5][3] = -m3/(d3s[k]*d2[j]);//coefficient for Ey(i,J,k)
+	A[5][0] = w2/(d3s[k]);//coefficient for Ex(I-1,j,k)
+	A[5][1] = -w1/(d3s[k]);//coefficient for Ex(I,j,k)
+	A[5][2] = w4/(d3s[k]);//coefficient for Ey(i,J-1,k)
+	A[5][3] = -w3/(d3s[k]);//coefficient for Ey(i,J,k)
 	A[5][4] = 0;//coefficient for Ez(i,j,K-1)
-	A[5][5] = (m1/d1s[i] + m2/d1s[im1])/d1[i] + (m3/d2s[j] + m4/d2s[jm1])/d2[j] - I_omega_mu0*sigma33_;//coefficient for Ez(i,j,K)
+	A[5][5] = (w1/(d1s[i]) + w2/(d1s[im1])) + (w3/(d2s[j]) + w4/(d2s[jm1])) - I_omega_mu0*sigma33_;//coefficient for Ez(i,j,K)
 		
 	//solve Ax=b, A is 6*6, solution stored in b[]
 	lu_solve(&A[0][0], b, 6);
@@ -353,7 +390,9 @@ void line_gauss_seidel_x(gmg_t *gmg, int lev, int iter)
   complex ***bx, ***by, ***bz;
   double ***sigma11, ***sigma22, ***sigma33, ***invmur;
   double sigma11_, sigma22_, sigma33_;
-  double m1, m2, m3, m4;
+  double mu1, mu2, mu3, mu4;
+  double w1, w2, w3, w4;
+  double vol;
   complex **A, *b, Ax;
   int row_ind, ii, nr;
     
@@ -421,53 +460,55 @@ void line_gauss_seidel_x(gmg_t *gmg, int lev, int iter)
 
 	//Ex(I-1,j,k)
 	ii = row_ind;
-	sigma11_ = 0.25*(sigma11[k][j][im1] + sigma11[k][jm1][im1] + sigma11[km1][j][im1] + sigma11[km1][jm1][im1]);
+	sigma11_ = 0.25*(sigma11[k][j][im1]*d1s[im1]*d2s[j]*d3s[k] + sigma11[k][jm1][im1]*d1s[im1]*d2s[jm1]*d3s[k] + sigma11[km1][j][im1]*d1s[im1]*d2s[j]*d3s[km1] + sigma11[km1][jm1][im1]*d1s[im1]*d2s[jm1]*d3s[km1]);
 	t1 = (Ey[k][j][i] - Ey[k][j][im1])/d1s[im1] - (Ex[k][jp1][im1] - Ex[k][j][im1])/d2s[j];//\partial_x Ey - \partial_y Ex
 	t2 = (Ey[k][jm1][i] - Ey[k][jm1][im1])/d1s[im1] - (Ex[k][j][im1] - Ex[k][jm1][im1])/d2s[jm1];//\partial_x Ey - \partial_y Ex
 	t3 = (Ex[kp1][j][im1] - Ex[k][j][im1])/d3s[k] - (Ez[k][j][i] - Ez[k][j][im1])/d1s[im1];//\partial_z Ex - \partial_x Ez
 	t4 = (Ex[k][j][im1] - Ex[km1][j][im1])/d3s[km1] - (Ez[km1][j][i] - Ez[km1][j][im1])/d1s[im1];//\partial_z Ex - \partial_x Ez
-	m1 = 0.5*(invmur[k][j][im1] + invmur[km1][j][im1]);//Hz(I-1,J,k)
-	m2 = 0.5*(invmur[k][jm1][im1] + invmur[km1][jm1][im1]);//Hz(I-1,J-1,k)
-	m3 = 0.5*(invmur[k][j][im1] + invmur[k][jm1][im1]);//Hy(I-1,j,K)
-	m4 = 0.5*(invmur[km1][j][im1] + invmur[km1][jm1][im1]);//Hy(I-1,j,K-1)
-	t1 *= m1;
-	t2 *= m2;
-	t3 *= m3;
-	t4 *= m4;
-	Ax = ((t1-t2)/d2[j] - (t3-t4)/d3[k]) - I_omega_mu0*sigma11_*Ex[k][j][im1];
+	vol = d1s[im1]*d2[j]*d3[k];
+	mu1 = fv_mu_z(invmur, d3s, k, j, im1, km1, j, im1);
+	w1 = mu1*vol/d2[j];
+	mu2 = fv_mu_z(invmur, d3s, k, jm1, im1, km1, jm1, im1);
+	w2 = mu2*vol/d2[j];
+	mu3 = fv_mu_y(invmur, d2s, k, j, im1, k, jm1, im1);
+	w3 = mu3*vol/d3[k];
+	mu4 = fv_mu_y(invmur, d2s, km1, j, im1, km1, jm1, im1);
+	w4 = mu4*vol/d3[k];
+	Ax = (w1*t1 - w2*t2 - w3*t3 + w4*t4) - I_omega_mu0*sigma11_*Ex[k][j][im1];
 	b[ii] = bx[k][j][im1] - Ax;
 	//jj = col_ind;
-	A[ii][5] = (m1/d2s[j] + m2/d2s[jm1])/d2[j] + (m3/d3s[k] + m4/d3s[km1])/d3[k] - I_omega_mu0*sigma11_;//coeffient for Ex(I-1,j,k)
+	A[ii][5] = (w1/(d2s[j]) + w2/(d2s[jm1])) + (w3/(d3s[k]) + w4/(d3s[km1])) - I_omega_mu0*sigma11_;//coeffient for Ex(I-1,j,k)
 	//jj = col_ind+1;
-	A[ii][6] = -m2/(d1s[im1]*d2[j]);//coefficient for Ey(i,J-1,k)
+	A[ii][6] = -w2/(d1s[im1]);//coefficient for Ey(i,J-1,k)
 	//jj = col_ind+2;
-	A[ii][7] = m1/(d1s[im1]*d2[j]);//coefficient for Ey(i,J,k)
+	A[ii][7] = w1/(d1s[im1]);//coefficient for Ey(i,J,k)
 	//jj = col_ind+3;
-	A[ii][8] = -m4/(d1s[im1]*d3[k]);//coefficient for Ez(i,j,K-1)
+	A[ii][8] = -w4/(d1s[im1]);//coefficient for Ez(i,j,K-1)
 	//jj = col_ind+4;
-	A[ii][9] = m3/(d1s[im1]*d3[k]);//coefficient for Ez(i,j,K)
+	A[ii][9] = w3/(d1s[im1]);//coefficient for Ez(i,j,K)
 	//jj = col_ind+5;
 	A[ii][10] = 0;//coefficient for Ex(I,j,k)
 
 	//Ey(i,J-1,k)
 	ii = row_ind+1;
-	sigma22_ = 0.25*(sigma22[k][jm1][i] + sigma22[k][jm1][im1] + sigma22[km1][jm1][i] + sigma22[km1][jm1][im1]);
+	sigma22_ = 0.25*(sigma22[k][jm1][i]*d1s[i]*d2s[jm1]*d3s[k] + sigma22[k][jm1][im1]*d1s[im1]*d2s[jm1]*d3s[k] + sigma22[km1][jm1][i]*d1s[i]*d2s[jm1]*d3s[km1] + sigma22[km1][jm1][im1]*d1s[im1]*d2s[jm1]*d3s[km1]);
 	t1 = (Ez[k][j][i]-Ez[k][jm1][i])/d2s[jm1] - (Ey[kp1][jm1][i]-Ey[k][jm1][i])/d3s[k];//\partial_y Ez - \partial_z Ey
 	t2 = (Ez[km1][j][i]-Ez[km1][jm1][i])/d2s[jm1] - (Ey[k][jm1][i]-Ey[km1][jm1][i])/d3s[km1];//\partial_y Ez - \partial_z Ey
 	t3 = (Ey[k][jm1][ip1]-Ey[k][jm1][i])/d1s[i] - (Ex[k][j][i]-Ex[k][jm1][i])/d2s[jm1];//\partial_x Ey - \partial_y Ex
 	t4 = (Ey[k][jm1][i]-Ey[k][jm1][im1])/d1s[im1] - (Ex[k][j][im1]-Ex[k][jm1][im1])/d2s[jm1];//\partial_x Ey - \partial_y Ex
-	m1 = 0.5*(invmur[k][jm1][i] + invmur[k][jm1][im1]);//Hx(i,J-1,K)
-	m2 = 0.5*(invmur[km1][jm1][i] + invmur[km1][jm1][im1]);//Hx(i,J-1,K-1)
-	m3 = 0.5*(invmur[k][jm1][i] + invmur[km1][jm1][i]);//Hz(I,J-1,k)
-	m4 = 0.5*(invmur[k][jm1][im1] + invmur[km1][jm1][im1]);//Hz(I-1,J-1,k)
-	t1 *= m1;
-	t2 *= m2;
-	t3 *= m3;
-	t4 *= m4;
-	Ax = ((t1-t2)/d3[k] - (t3-t4)/d1[i]) - I_omega_mu0*sigma22_*Ey[k][jm1][i];
+	vol = d1[i]*d2s[jm1]*d3[k];
+	mu1 = fv_mu_x(invmur, d1s, k, jm1, i, k, jm1, im1);
+	w1 = mu1*vol/d3[k];
+	mu2 = fv_mu_x(invmur, d1s, km1, jm1, i, km1, jm1, im1);
+	w2 = mu2*vol/d3[k];
+	mu3 = fv_mu_z(invmur, d3s, k, jm1, i, km1, jm1, i);
+	w3 = mu3*vol/d1[i];
+	mu4 = fv_mu_z(invmur, d3s, k, jm1, im1, km1, jm1, im1);
+	w4 = mu4*vol/d1[i];
+	Ax = (w1*t1 - w2*t2 - w3*t3 + w4*t4) - I_omega_mu0*sigma22_*Ey[k][jm1][i];
 	b[ii] = by[k][jm1][i] - Ax;
 	//jj = col_ind-4;
-	A[ii][0] = (i>1)?(-m4/(d1s[im1]*d1[i])):0.;//coefficient for Ey(i-1,J-1,k)
+	A[ii][0] = (i>1)?(-w4/(d1s[im1])):0.;//coefficient for Ey(i-1,J-1,k)
 	//jj = col_ind-3;
 	A[ii][1] = 0;
 	//jj = col_ind-2;
@@ -475,131 +516,134 @@ void line_gauss_seidel_x(gmg_t *gmg, int lev, int iter)
 	//jj = col_ind-1;
 	A[ii][3] = 0;
 	//jj = col_ind;
-	A[ii][4] = -m4/(d2s[jm1]*d1[i]);//coefficient for Ex(I-1,j,k)
+	A[ii][4] = -w4/(d2s[jm1]);//coefficient for Ex(I-1,j,k)
 	//jj = col_ind+1;
-	A[ii][5] = (m1/d3s[k] + m2/d3s[km1])/d3[k] + (m3/d1s[i] + m4/d1s[im1])/d1[i] - I_omega_mu0*sigma22_;//coefficient for Ey(i,J-1,k)
+	A[ii][5] = (w1/(d3s[k]) + w2/(d3s[km1])) + (w3/(d1s[i]) + w4/(d1s[im1])) - I_omega_mu0*sigma22_;//coefficient for Ey(i,J-1,k)
 	//jj = col_ind+2;
 	A[ii][6] = 0;//coefficient for Ey(i,J,k)
 	//jj = col_ind+3;
-	A[ii][7] = -m2/(d2s[jm1]*d3[k]);//coefficient for Ez(i,j,K-1)
+	A[ii][7] = -w2/(d2s[jm1]);//coefficient for Ez(i,j,K-1)
 	//jj = col_ind+4;
-	A[ii][8] = m1/(d2s[jm1]*d3[k]);//coefficient for Ez(i,j,K)
+	A[ii][8] = w1/(d2s[jm1]);//coefficient for Ez(i,j,K)
 	//jj = col_ind+5;
-	A[ii][9] = m3/(d2s[jm1]*d1[i]);//coefficient for Ex(I,j,k)
+	A[ii][9] = w3/(d2s[jm1]);//coefficient for Ex(I,j,k)
 	//jj = col_ind+6;
-	A[ii][10] = (i<n1-1)? (-m3/(d1s[i]*d1[i])):0.;//coefficient for Ey(i+1,J-1,k)
+	A[ii][10] = (i<n1-1)? (-w3/(d1s[i])):0.;//coefficient for Ey(i+1,J-1,k)
 	  
 	//Ey(i,J,k)
 	ii = row_ind+2;
-	sigma22_ = 0.25*(sigma22[k][j][i] + sigma22[k][j][im1] + sigma22[km1][j][i] + sigma22[km1][j][im1]);
+	sigma22_ = 0.25*(sigma22[k][j][i]*d1s[i]*d2s[j]*d3s[k] + sigma22[k][j][im1]*d1s[im1]*d2s[j]*d3s[k] + sigma22[km1][j][i]*d1s[i]*d2s[j]*d3s[km1] + sigma22[km1][j][im1]*d1s[im1]*d2s[j]*d3s[km1]);
 	t1 = (Ez[k][jp1][i]-Ez[k][j][i])/d2s[j] - (Ey[kp1][j][i]-Ey[k][j][i])/d3s[k];//\partial_y Ez - \partial_z Ey
 	t2 = (Ez[km1][jp1][i]-Ez[km1][j][i])/d2s[j] - (Ey[k][j][i]-Ey[km1][j][i])/d3s[km1];//\partial_y Ez - \partial_z Ey
 	t3 = (Ey[k][j][ip1]-Ey[k][j][i])/d1s[i] - (Ex[k][jp1][i]-Ex[k][j][i])/d2s[j];//\partial_x Ey - \partial_y Ex
 	t4 = (Ey[k][j][i]-Ey[k][j][im1])/d1s[im1] - (Ex[k][jp1][im1]-Ex[k][j][im1])/d2s[j];//\partial_x Ey - \partial_y Ex
-	m1 = 0.5*(invmur[k][j][i] + invmur[k][j][im1]);//Hx(i,J,K)
-	m2 = 0.5*(invmur[km1][j][i] + invmur[km1][j][im1]);//Hx(i,J,K-1)
-	m3 = 0.5*(invmur[k][j][i] + invmur[km1][j][i]);//Hz(I,J,k)
-	m4 = 0.5*(invmur[k][j][im1] + invmur[km1][j][im1]);//Hz(I-1,J,k)
-	t1 *= m1;
-	t2 *= m2;
-	t3 *= m3;
-	t4 *= m4;
-	Ax = (t1-t2)/d3[k] - (t3-t4)/d1[i] - I_omega_mu0*sigma22_*Ey[k][j][i];
+	vol = d1[i]*d2s[j]*d3[k];
+	mu1 = fv_mu_x(invmur, d1s, k, j, i, k, j, im1);
+	w1 = mu1*vol/d3[k];
+	mu2 = fv_mu_x(invmur, d1s, km1, j, i, km1, j, im1);
+	w2 = mu2*vol/d3[k];
+	mu3 = fv_mu_z(invmur, d3s, k, j, i, km1, j, i);
+	w3 = mu3*vol/d1[i];
+	mu4 = fv_mu_z(invmur, d3s, k, j, im1, km1, j, im1);
+	w4 = mu4*vol/d1[i];
+	Ax = (w1*t1 - w2*t2 - w3*t3 + w4*t4) - I_omega_mu0*sigma22_*Ey[k][j][i];
 	b[ii] = by[k][j][i] - Ax;
 	//jj = col_ind-3;
-	A[ii][0] = (i>1)? (-m4/(d1s[im1]*d1[i])):0.;//coefficient for Ey(i-1,J,k)
+	A[ii][0] = (i>1)? (-w4/(d1s[im1])):0.;//coefficient for Ey(i-1,J,k)
 	//jj = col_ind-2;
 	A[ii][1] = 0;
 	//jj = col_ind-1;
 	A[ii][2] = 0;
 	//jj = col_ind;
-	A[ii][3] = m4/(d2s[j]*d1[i]);//coefficient for Ex(I-1,j,k)
+	A[ii][3] = w4/(d2s[j]);//coefficient for Ex(I-1,j,k)
 	//jj = col_ind+1;
 	A[ii][4] = 0;//coefficient for Ey(i,J-1,k)
 	//jj = col_ind+2;
-	A[ii][5] = (m1/d3s[k] + m2/d3s[km1])/d3[k] + (m3/d1s[i] + m4/d1s[im1])/d1[i] - I_omega_mu0*sigma22_;//coefficient for Ey(i,J,k)
+	A[ii][5] = (w1/(d3s[k]) + w2/(d3s[km1])) + (w3/(d1s[i]) + w4/(d1s[im1])) - I_omega_mu0*sigma22_;//coefficient for Ey(i,J,k)
 	//jj = col_ind+3;
-	A[ii][6] = m2/(d2s[j]*d3[k]);//coefficient for Ez(i,j,K-1)
+	A[ii][6] = w2/(d2s[j]);//coefficient for Ez(i,j,K-1)
 	//jj = col_ind+4;
-	A[ii][7] = -m1/(d2s[j]*d3[k]);//coefficient for Ez(i,j,K)
+	A[ii][7] = -w1/(d2s[j]);//coefficient for Ez(i,j,K)
 	//jj = col_ind+5;
-	A[ii][8] = -m3/(d2s[j]*d1[i]);//coefficient for Ex(I,j,k)
+	A[ii][8] = -w3/(d2s[j]);//coefficient for Ex(I,j,k)
 	//jj = col_ind+6;
 	A[ii][9] = 0;
 	//jj = col_ind+7;
-	A[ii][10] = (i<n1-1)?(-m3/(d1s[i]*d1[i])):0.;//coefficient for Ey(i+1,J,k)
+	A[ii][10] = (i<n1-1)?(-w3/(d1s[i])):0.;//coefficient for Ey(i+1,J,k)
 
 	//Ez(i,j,K-1)
 	ii = row_ind+3;
-	sigma33_ = 0.25*(sigma33[km1][j][i] + sigma33[km1][j][im1] + sigma33[km1][jm1][i] + sigma33[km1][jm1][im1]);
+	sigma33_ = 0.25*(sigma33[km1][j][i]*d1s[i]*d2s[j]*d3s[km1] + sigma33[km1][j][im1]*d1s[im1]*d2s[j]*d3s[km1] + sigma33[km1][jm1][i]*d1s[i]*d2s[jm1]*d3s[km1] + sigma33[km1][jm1][im1]*d1s[im1]*d2s[jm1]*d3s[km1]);
 	t1 = (Ex[k][j][i]-Ex[km1][j][i])/d3s[km1] - (Ez[km1][j][ip1]-Ez[km1][j][i])/d1s[i];//\partial_z Ex - \partial_x Ez
 	t2 = (Ex[k][j][im1]-Ex[km1][j][im1])/d3s[km1] - (Ez[km1][j][i]-Ez[km1][j][im1])/d1s[im1];//\partial_z Ex - \partial_x Ez
 	t3 = (Ez[km1][jp1][i]-Ez[km1][j][i])/d2s[j] - (Ey[k][j][i]-Ey[km1][j][i])/d3s[km1];//\partial_y Ez - \partial_z Ey
 	t4 = (Ez[km1][j][i]-Ez[km1][jm1][i])/d2s[jm1] - (Ey[k][jm1][i]-Ey[km1][jm1][i])/d3s[km1];//\partial_y Ez - \partial_z Ey
-	m1 = 0.5*(invmur[km1][j][i] + invmur[km1][jm1][i]);//Hy(I,j,K-1)
-	m2 = 0.5*(invmur[km1][j][im1] + invmur[km1][jm1][im1]);//Hy(I-1,j,K-1)
-	m3 = 0.5*(invmur[km1][j][i] + invmur[km1][j][im1]);//Hx(i,J,K-1)
-	m4 = 0.5*(invmur[km1][jm1][i] + invmur[km1][jm1][im1]);//Hx(i,J-1,K-1)
-	t1 *= m1;
-	t2 *= m2;
-	t3 *= m3;
-	t4 *= m4;
-	Ax = (t1-t2)/d1[i] - (t3-t4)/d2[j] - I_omega_mu0*sigma33_*Ez[km1][j][i];
+	vol = d1[i]*d2[j]*d3s[km1];
+	mu1 = fv_mu_y(invmur, d2s, km1, j, i, km1, jm1, i);
+	w1 = mu1*vol/d1[i];
+	mu2 = fv_mu_y(invmur, d2s, km1, j, im1, km1, jm1, im1);
+	w2 = mu2*vol/d1[i];
+	mu3 = fv_mu_x(invmur, d1s, km1, j, i, km1, j, im1);
+	w3 = mu3*vol/d2[j];
+	mu4 = fv_mu_x(invmur, d1s, km1, jm1, i, km1, jm1, im1);
+	w4 = mu4*vol/d2[j];
+	Ax = (w1*t1 - w2*t2 - w3*t3 + w4*t4) - I_omega_mu0*sigma33_*Ez[km1][j][i];
 	b[ii] = bz[km1][j][i] - Ax;
 	//jj = col_ind-2;
-	A[ii][0] = (i>1)?(-m2/(d1s[im1]*d1[i])):0.;//coefficient for Ez(i-1,j,K-1)
+	A[ii][0] = (i>1)?(-w2/(d1s[im1])):0.;//coefficient for Ez(i-1,j,K-1)
 	//jj = col_ind-1;
 	A[ii][1] = 0;
 	//jj = col_ind;
-	A[ii][2] = -m2/(d3s[km1]*d1[i]);//coefficient for Ex(I-1,j,k)
+	A[ii][2] = -w2/(d3s[km1]);//coefficient for Ex(I-1,j,k)
 	//jj = col_ind+1;
-	A[ii][3] = -m4/(d3s[km1]*d2[j]);//coefficient for Ey(i,J-1,k)
+	A[ii][3] = -w4/(d3s[km1]);//coefficient for Ey(i,J-1,k)
 	//jj = col_ind+2;
-	A[ii][4] = m3/(d3s[km1]*d2[j]);//coefficient for Ey(i,J,k)
+	A[ii][4] = w3/(d3s[km1]);//coefficient for Ey(i,J,k)
 	//jj = col_ind+3;
-	A[ii][5] = (m1/d1s[i] + m2/d1s[im1])/d1[i] + (m3/d2s[j] + m4/d2s[jm1])/d2[j] - I_omega_mu0*sigma33_;//coefficient for Ez(i,j,K-1)
+	A[ii][5] = (w1/(d1s[i]) + w2/(d1s[im1])) + (w3/(d2s[j]) + w4/(d2s[jm1])) - I_omega_mu0*sigma33_;//coefficient for Ez(i,j,K-1)
 	//jj = col_ind+4;
 	A[ii][6] = 0;//coefficient for Ez(i,j,K)
 	//jj = col_ind+5;
-	A[ii][7] = m1/(d3s[km1]*d1[i]);//coefficient for Ex(I,j,k)
+	A[ii][7] = w1/(d3s[km1]);//coefficient for Ex(I,j,k)
 	//jj = col_ind+6;
 	A[ii][8] = 0;
 	//jj = col_ind+7;
 	A[ii][9] = 0;
 	//jj = col_ind+8;
-	A[ii][10] = (i<n1-1)?(-m1/(d1s[i]*d1[i])):0.;//coefficient for Ez(i+1,j,K-1)
+	A[ii][10] = (i<n1-1)?(-w1/(d1s[i])):0.;//coefficient for Ez(i+1,j,K-1)
 
 	//Ez(i,j,K)
 	ii = row_ind+4;
-	sigma33_ = 0.25*(sigma33[k][j][i] + sigma33[k][j][im1] + sigma33[k][jm1][i] + sigma33[k][jm1][im1]);
+	sigma33_ = 0.25*(sigma33[k][j][i]*d1s[i]*d2s[j]*d3s[k] + sigma33[k][j][im1]*d1s[im1]*d2s[j]*d3s[k] + sigma33[k][jm1][i]*d1s[i]*d2s[jm1]*d3s[k] + sigma33[k][jm1][im1]*d1s[im1]*d2s[jm1]*d3s[k]);
 	t1 = (Ex[kp1][j][i]-Ex[k][j][i])/d3s[k] - (Ez[k][j][ip1]-Ez[k][j][i])/d1s[i];//\partial_z Ex - \partial_x Ez
 	t2 = (Ex[kp1][j][im1]-Ex[k][j][im1])/d3s[k] - (Ez[k][j][i]-Ez[k][j][im1])/d1s[im1];//\partial_z Ex - \partial_x Ez
 	t3 = (Ez[k][jp1][i]-Ez[k][j][i])/d2s[j] - (Ey[kp1][j][i]-Ey[k][j][i])/d3s[k];//\partial_y Ez - \partial_z Ey
 	t4 = (Ez[k][j][i]-Ez[k][jm1][i])/d2s[jm1] - (Ey[kp1][jm1][i]-Ey[k][jm1][i])/d3s[k];//\partial_y Ez - \partial_z Ey
-	m1 = 0.5*(invmur[k][j][i] + invmur[k][jm1][i]);//Hy(I,j,K)
-	m2 = 0.5*(invmur[k][j][im1] + invmur[k][jm1][im1]);//Hy(I-1,j,K)
-	m3 = 0.5*(invmur[k][j][i] + invmur[k][j][im1]);//Hx(i,J,K)
-	m4 = 0.5*(invmur[k][jm1][i] + invmur[k][jm1][im1]);//Hx(i,J-1,K)
-	t1 *= m1;
-	t2 *= m2;
-	t3 *= m3;
-	t4 *= m4;
-	Ax = (t1-t2)/d1[i] - (t3-t4)/d2[j] - I_omega_mu0*sigma33_*Ez[k][j][i];
+	vol = d1[i]*d2[j]*d3s[k];
+	mu1 = fv_mu_y(invmur, d2s, k, j, i, k, jm1, i);
+	w1 = mu1*vol/d1[i];
+	mu2 = fv_mu_y(invmur, d2s, k, j, im1, k, jm1, im1);
+	w2 = mu2*vol/d1[i];
+	mu3 = fv_mu_x(invmur, d1s, k, j, i, k, j, im1);
+	w3 = mu3*vol/d2[j];
+	mu4 = fv_mu_x(invmur, d1s, k, jm1, i, k, jm1, im1);
+	w4 = mu4*vol/d2[j];
+	Ax = (w1*t1 - w2*t2 - w3*t3 + w4*t4) - I_omega_mu0*sigma33_*Ez[k][j][i];
 	b[ii] = bz[k][j][i] - Ax;
 	//jj = col_ind-1;
-	A[ii][0] = (i>1)?(-m2/(d1s[im1]*d1[i])):0.;//coefficient for Ez(i-1,j,K)
+	A[ii][0] = (i>1)?(-w2/(d1s[im1])):0.;//coefficient for Ez(i-1,j,K)
 	//jj = col_ind;
-	A[ii][1] = m2/(d3s[k]*d1[i]);//coefficient for Ex(I-1,j,k)
+	A[ii][1] = w2/(d3s[k]);//coefficient for Ex(I-1,j,k)
 	//jj = col_ind+1;
-	A[ii][2] = m4/(d3s[k]*d2[j]);//coefficient for Ey(i,J-1,k)
+	A[ii][2] = w4/(d3s[k]);//coefficient for Ey(i,J-1,k)
 	//jj = col_ind+2;
-	A[ii][3] = -m3/(d3s[k]*d2[j]);//coefficient for Ey(i,J,k)
+	A[ii][3] = -w3/(d3s[k]);//coefficient for Ey(i,J,k)
 	//jj = col_ind+3;
 	A[ii][4] = 0;//coefficient for Ez(i,j,K-1)
 	//jj = col_ind+4;
-	A[ii][5] = (m1/d1s[i] + m2/d1s[im1])/d1[i] + (m3/d2s[j] + m4/d2s[jm1])/d2[j] - I_omega_mu0*sigma33_;//coefficient for Ez(i,j,K)
+	A[ii][5] = (w1/(d1s[i]) + w2/(d1s[im1])) + (w3/(d2s[j]) + w4/(d2s[jm1])) - I_omega_mu0*sigma33_;//coefficient for Ez(i,j,K)
 	//jj = col_ind+5;
-	A[ii][6] = -m1/(d3s[k]*d1[i]);//coefficient for Ex(I,j,k)
+	A[ii][6] = -w1/(d3s[k]);//coefficient for Ex(I,j,k)
 	//jj = col_ind+6;
 	A[ii][7] = 0;
 	//jj = col_ind+7;
@@ -607,39 +651,40 @@ void line_gauss_seidel_x(gmg_t *gmg, int lev, int iter)
 	//jj = col_ind+8;
 	A[ii][9] = 0;
 	//jj = col_ind+9;
-	A[ii][10] = (i<n1-1)?(-m1/(d1s[i]*d1[i])):0.;//coefficient for Ez(i+1,j,K)
+	A[ii][10] = (i<n1-1)?(-w1/(d1s[i])):0.;//coefficient for Ez(i+1,j,K)
 	  
 	//Ex(I,j,k)
 	ii = row_ind+5;
-	m1 = 0.5*(invmur[k][j][i] + invmur[km1][j][i]);//Hz(I,J,k)
-	m2 = 0.5*(invmur[k][jm1][i] + invmur[km1][jm1][i]);//Hz(I,J-1,k)
-	m3 = 0.5*(invmur[k][j][i] + invmur[k][jm1][i]);//Hy(I,j,K)
-	m4 = 0.5*(invmur[km1][j][i] + invmur[km1][jm1][i]);//Hy(I,j,K-1)
+	vol = d1s[i]*d2[j]*d3[k];
+	mu1 = fv_mu_z(invmur, d3s, k, j, i, km1, j, i);
+	w1 = mu1*vol/d2[j];
+	mu2 = fv_mu_z(invmur, d3s, k, jm1, i, km1, jm1, i);
+	w2 = mu2*vol/d2[j];
+	mu3 = fv_mu_y(invmur, d2s, k, j, i, k, jm1, i);
+	w3 = mu3*vol/d3[k];
+	mu4 = fv_mu_y(invmur, d2s, km1, j, i, km1, jm1, i);
+	w4 = mu4*vol/d3[k];
 	//jj = col_ind;
 	A[ii][0] = 0;//coeffient for Ex(I-1,j,k)
 	//jj = col_ind+1;
-	A[ii][1] = m2/(d1s[i]*d2[j]);//coefficient for Ey(i,J-1,k)
+	A[ii][1] = w2/(d1s[i]);//coefficient for Ey(i,J-1,k)
 	//jj = col_ind+2;
-	A[ii][2] = -m1/(d1s[i]*d2[j]);//coefficient for Ey(i,J,k)
+	A[ii][2] = -w1/(d1s[i]);//coefficient for Ey(i,J,k)
 	//jj = col_ind+3;
-	A[ii][3] = m4/(d1s[i]*d3[k]);//coefficient for Ez(i,j,K-1)
+	A[ii][3] = w4/(d1s[i]);//coefficient for Ez(i,j,K-1)
 	//jj = col_ind+4;
-	A[ii][4] = -m3/(d1s[i]*d3[k]);//coefficient for Ez(i,j,K)
+	A[ii][4] = -w3/(d1s[i]);//coefficient for Ez(i,j,K)
 	if(i==n1-1) {
-	  sigma11_ = 0.25*(sigma11[k][j][i] + sigma11[k][jm1][i] + sigma11[km1][j][i] + sigma11[km1][jm1][i]);
+	  sigma11_ = 0.25*(sigma11[k][j][i]*d1s[i]*d2s[j]*d3s[k] + sigma11[k][jm1][i]*d1s[i]*d2s[jm1]*d3s[k] + sigma11[km1][j][i]*d1s[i]*d2s[j]*d3s[km1] + sigma11[km1][jm1][i]*d1s[i]*d2s[jm1]*d3s[km1]);
 	  t1 = (Ey[k][j][ip1] - Ey[k][j][i])/d1s[i] - (Ex[k][jp1][i] - Ex[k][j][i])/d2s[j];//\partial_x Ey - \partial_y Ex
 	  t2 = (Ey[k][jm1][ip1] - Ey[k][jm1][i])/d1s[i] - (Ex[k][j][i] - Ex[k][jm1][i])/d2s[jm1];//\partial_x Ey - \partial_y Ex
 	  t3 = (Ex[kp1][j][i] - Ex[k][j][i])/d3s[k] - (Ez[k][j][ip1] - Ez[k][j][i])/d1s[i];//\partial_z Ex - \partial_x Ez
 	  t4 = (Ex[k][j][i] - Ex[km1][j][i])/d3s[km1] - (Ez[km1][j][ip1] - Ez[km1][j][i])/d1s[i];//\partial_z Ex - \partial_x Ez
-	  t1 *= m1;
-	  t2 *= m2;
-	  t3 *= m3;
-	  t4 *= m4;
-	  Ax = (t1-t2)/d2[j] - (t3-t4)/d3[k] - I_omega_mu0*sigma11_*Ex[k][j][i];
+	  Ax = (w1*t1 - w2*t2 - w3*t3 + w4*t4) - I_omega_mu0*sigma11_*Ex[k][j][i];
 	  b[ii] = bx[k][j][i] - Ax;
 
 	  //jj = col_ind+5;
-	  A[ii][5] = (m1/d2s[j] + m2/d2s[jm1])/d2[j] + (m3/d3s[k] + m4/d3s[km1])/d3[k] - I_omega_mu0*sigma11_;//coefficient for Ex(I,j,k)
+	  A[ii][5] = (w1/(d2s[j]) + w2/(d2s[jm1])) + (w3/(d3s[k]) + w4/(d3s[km1])) - I_omega_mu0*sigma11_;//coefficient for Ex(I,j,k)
 	}
       }//end for i
       ilu0_solve(&A[0][0], b, nr);
@@ -679,7 +724,9 @@ void line_gauss_seidel_y(gmg_t *gmg, int lev, int iter)
   complex ***bx, ***by, ***bz;
   double ***sigma11, ***sigma22, ***sigma33, ***invmur;
   double sigma11_, sigma22_, sigma33_;
-  double m1, m2, m3, m4;
+  double mu1, mu2, mu3, mu4;
+  double w1, w2, w3, w4;
+  double vol;
   complex **A, *b, Ax;
   int row_ind, ii, nr;
 
@@ -744,53 +791,55 @@ void line_gauss_seidel_y(gmg_t *gmg, int lev, int iter)
 	//col_ind = 5*(j-1);
 	//Ey(i,J-1,k)
 	ii = row_ind;
-	sigma22_ = 0.25*(sigma22[k][jm1][i] + sigma22[k][jm1][im1] + sigma22[km1][jm1][i] + sigma22[km1][jm1][im1]);
+	sigma22_ = 0.25*(sigma22[k][jm1][i]*d1s[i]*d2s[jm1]*d3s[k] + sigma22[k][jm1][im1]*d1s[im1]*d2s[jm1]*d3s[k] + sigma22[km1][jm1][i]*d1s[i]*d2s[jm1]*d3s[km1] + sigma22[km1][jm1][im1]*d1s[im1]*d2s[jm1]*d3s[km1]);
 	t1 = (Ez[k][j][i]-Ez[k][jm1][i])/d2s[jm1] - (Ey[kp1][jm1][i]-Ey[k][jm1][i])/d3s[k];//\partial_y Ez - \partial_z Ey
 	t2 = (Ez[km1][j][i]-Ez[km1][jm1][i])/d2s[jm1] - (Ey[k][jm1][i]-Ey[km1][jm1][i])/d3s[km1];//\partial_y Ez - \partial_z Ey
 	t3 = (Ey[k][jm1][ip1]-Ey[k][jm1][i])/d1s[i] - (Ex[k][j][i]-Ex[k][jm1][i])/d2s[jm1];//\partial_x Ey -\partial_y Ex
 	t4 = (Ey[k][jm1][i]-Ey[k][jm1][im1])/d1s[im1] - (Ex[k][j][im1]-Ex[k][jm1][im1])/d2s[jm1];//\partial_x Ey - \partial_y Ex
-	m1 = 0.5*(invmur[k][jm1][i] + invmur[k][jm1][im1]);//Hx(i,J-1,K)
-	m2 = 0.5*(invmur[km1][jm1][i] + invmur[km1][jm1][im1]);//Hx(i,J-1,K-1)
-	m3 = 0.5*(invmur[k][jm1][i] + invmur[km1][jm1][i]);//Hz(I,J-1,k)
-	m4 = 0.5*(invmur[k][jm1][im1] + invmur[km1][jm1][im1]);//Hz(I-1,J-1,k)
-	t1 *= m1;
-	t2 *= m2;
-	t3 *= m3;
-	t4 *= m4;
-	Ax = (t1-t2)/d3[k] - (t3-t4)/d1[i] - I_omega_mu0*sigma22_*Ey[k][jm1][i];
+	vol = d1[i]*d2s[jm1]*d3[k];
+	mu1 = fv_mu_x(invmur, d1s, k, jm1, i, k, jm1, im1);
+	w1 = mu1*vol/d3[k];
+	mu2 = fv_mu_x(invmur, d1s, km1, jm1, i, km1, jm1, im1);
+	w2 = mu2*vol/d3[k];
+	mu3 = fv_mu_z(invmur, d3s, k, jm1, i, km1, jm1, i);
+	w3 = mu3*vol/d1[i];
+	mu4 = fv_mu_z(invmur, d3s, k, jm1, im1, km1, jm1, im1);
+	w4 = mu4*vol/d1[i];
+	Ax = (w1*t1 - w2*t2 - w3*t3 + w4*t4) - I_omega_mu0*sigma22_*Ey[k][jm1][i];
 	b[ii] = by[k][jm1][i] - Ax;
 	//jj = col_ind;
-	A[ii][5] = (m1/d3s[k] + m2/d3s[km1])/d3[k] + (m3/d1s[i] + m4/d1s[im1])/d1[i] - I_omega_mu0*sigma22_;//coefficient for Ey(i,J-1,k)
+	A[ii][5] = (w1/(d3s[k]) + w2/(d3s[km1])) + (w3/(d1s[i]) + w4/(d1s[im1])) - I_omega_mu0*sigma22_;//coefficient for Ey(i,J-1,k)
 	//jj = col_ind+1;
-	A[ii][6] = -m4/(d2s[jm1]*d1[i]);//coefficient for Ex(I-1,j,k)
+	A[ii][6] = -w4/(d2s[jm1]);//coefficient for Ex(I-1,j,k)
 	//jj = col_ind+2;
-	A[ii][7] = m3/(d2s[jm1]*d1[i]);//coefficient for Ex(I,j,k)
+	A[ii][7] = w3/(d2s[jm1]);//coefficient for Ex(I,j,k)
 	//jj = col_ind+3;
-	A[ii][8] = -m2/(d2s[jm1]*d3[k]);//coefficient for Ez(i,j,K-1)
+	A[ii][8] = -w2/(d2s[jm1]);//coefficient for Ez(i,j,K-1)
 	//jj = col_ind+4;
-	A[ii][9] = m1/(d2s[jm1]*d3[k]);//coefficient for Ez(i,j,K)
+	A[ii][9] = w1/(d2s[jm1]);//coefficient for Ez(i,j,K)
 	//jj = col_ind+5;
 	A[ii][10] = 0;//coefficient for Ey(i,J,k)
 	
 	//Ex(I-1,j,k)
 	ii = row_ind+1;
-	sigma11_ = 0.25*(sigma11[k][j][im1] + sigma11[k][jm1][im1] + sigma11[km1][j][im1] + sigma11[km1][jm1][im1]);
+	sigma11_ = 0.25*(sigma11[k][j][im1]*d1s[im1]*d2s[j]*d3s[k] + sigma11[k][jm1][im1]*d1s[im1]*d2s[jm1]*d3s[k] + sigma11[km1][j][im1]*d1s[im1]*d2s[j]*d3s[km1] + sigma11[km1][jm1][im1]*d1s[im1]*d2s[jm1]*d3s[km1]);
 	t1 = (Ey[k][j][i] - Ey[k][j][im1])/d1s[im1] - (Ex[k][jp1][im1] - Ex[k][j][im1])/d2s[j];//\partial_x Ey - \partial_y Ex
 	t2 = (Ey[k][jm1][i] - Ey[k][jm1][im1])/d1s[im1] - (Ex[k][j][im1] - Ex[k][jm1][im1])/d2s[jm1];//\partial_x Ey - \partial_y Ex
 	t3 = (Ex[kp1][j][im1] - Ex[k][j][im1])/d3s[k] - (Ez[k][j][i] - Ez[k][j][im1])/d1s[im1];//\partial_z Ex - \partial_x Ez
 	t4 = (Ex[k][j][im1] - Ex[km1][j][im1])/d3s[km1] - (Ez[km1][j][i] - Ez[km1][j][im1])/d1s[im1];//\partial_z Ex - \partial_x Ez
-	m1 = 0.5*(invmur[k][j][im1] + invmur[km1][j][im1]);//Hz(I-1,J,k)
-	m2 = 0.5*(invmur[k][jm1][im1] + invmur[km1][jm1][im1]);//Hz(I-1,J-1,k)
-	m3 = 0.5*(invmur[k][j][im1] + invmur[k][jm1][im1]);//Hy(I-1,j,K)
-	m4 = 0.5*(invmur[km1][j][im1] + invmur[km1][jm1][im1]);//Hy(I-1,j,K-1)
-	t1 *= m1;
-	t2 *= m2;
-	t3 *= m3;
-	t4 *= m4;
-	Ax =  (t1-t2)/d2[j] - (t3-t4)/d3[k] - I_omega_mu0*sigma11_*Ex[k][j][im1];
+	vol = d1s[im1]*d2[j]*d3[k];
+	mu1 = fv_mu_z(invmur, d3s, k, j, im1, km1, j, im1);
+	w1 = mu1*vol/d2[j];
+	mu2 = fv_mu_z(invmur, d3s, k, jm1, im1, km1, jm1, im1);
+	w2 = mu2*vol/d2[j];
+	mu3 = fv_mu_y(invmur, d2s, k, j, im1, k, jm1, im1);
+	w3 = mu3*vol/d3[k];
+	mu4 = fv_mu_y(invmur, d2s, km1, j, im1, km1, jm1, im1);
+	w4 = mu4*vol/d3[k];
+	Ax = (w1*t1 - w2*t2 - w3*t3 + w4*t4) - I_omega_mu0*sigma11_*Ex[k][j][im1];
 	b[ii] = bx[k][j][im1] - Ax;
 	//jj = col_ind-4;
-	A[ii][0] = (j>1)?-m2/(d2s[jm1]*d2[j]):0.;//coefficient for Ex(I-1,j-1,k)
+	A[ii][0] = (j>1)?-w2/(d2s[jm1]):0.;//coefficient for Ex(I-1,j-1,k)
 	//jj = col_ind-3;
 	A[ii][1] = 0;
 	//jj = col_ind-2;
@@ -798,131 +847,134 @@ void line_gauss_seidel_y(gmg_t *gmg, int lev, int iter)
 	//jj = col_ind-1;
 	A[ii][3] = 0;
 	//jj = col_ind;
-	A[ii][4] = -m2/(d1s[im1]*d2[j]);//coefficient for Ey(i,J-1,k)
+	A[ii][4] = -w2/(d1s[im1]);//coefficient for Ey(i,J-1,k)
 	//jj = col_ind+1;
-	A[ii][5] = (m1/d2s[j] + m2/d2s[jm1])/d2[j] + (m3/d3s[k] + m4/d3s[km1])/d3[k] - I_omega_mu0*sigma11_;//coeffient for Ex(I-1,j,k)
+	A[ii][5] = (w1/(d2s[j]) + w2/(d2s[jm1])) + (w3/(d3s[k]) + w4/(d3s[km1])) - I_omega_mu0*sigma11_;//coeffient for Ex(I-1,j,k)
 	//jj = col_ind+2;
 	A[ii][6] = 0;//coefficient for Ex(I,j,k)
 	//jj = col_ind+3;
-	A[ii][7] = -m4/(d1s[im1]*d3[k]);//coefficient for Ez(i,j,K-1)
+	A[ii][7] = -w4/(d1s[im1]);//coefficient for Ez(i,j,K-1)
 	//jj = col_ind+4;
-	A[ii][8] = m3/(d1s[im1]*d3[k]);//coefficient for Ez(i,j,K)
+	A[ii][8] = w3/(d1s[im1]);//coefficient for Ez(i,j,K)
 	//jj = col_ind+5;
-	A[ii][9] = m1/(d1s[im1]*d2[j]);//coefficient for Ey(i,J,k)
+	A[ii][9] = w1/(d1s[im1]);//coefficient for Ey(i,J,k)
 	//jj = col_ind+6;
-	A[ii][10] = (j<n2-1)?-m1/(d2s[j]*d2[j]):0.;//coefficient for Ex(I-1,j+1,k)
+	A[ii][10] = (j<n2-1)?-w1/(d2s[j]):0.;//coefficient for Ex(I-1,j+1,k)
 	
 	//Ex(I,j,k)
 	ii = row_ind+2;
-	sigma11_ = 0.25*(sigma11[k][j][i] + sigma11[k][jm1][i] + sigma11[km1][j][i] + sigma11[km1][jm1][i]);
+	sigma11_ = 0.25*(sigma11[k][j][i]*d1s[i]*d2s[j]*d3s[k] + sigma11[k][jm1][i]*d1s[i]*d2s[jm1]*d3s[k] + sigma11[km1][j][i]*d1s[i]*d2s[j]*d3s[km1] + sigma11[km1][jm1][i]*d1s[i]*d2s[jm1]*d3s[km1]);
 	t1 = (Ey[k][j][ip1] - Ey[k][j][i])/d1s[i] - (Ex[k][jp1][i] - Ex[k][j][i])/d2s[j];//\partial_x Ey -\partial_y Ex
 	t2 = (Ey[k][jm1][ip1] - Ey[k][jm1][i])/d1s[i] - (Ex[k][j][i] - Ex[k][jm1][i])/d2s[jm1];//\partial_x Ey - \partial_y Ex
 	t3 = (Ex[kp1][j][i] - Ex[k][j][i])/d3s[k] - (Ez[k][j][ip1] - Ez[k][j][i])/d1s[i];//\partial_z Ex - \partial_x Ez
 	t4 = (Ex[k][j][i] - Ex[km1][j][i])/d3s[km1] - (Ez[km1][j][ip1] - Ez[km1][j][i])/d1s[i];//\partial_z Ex - \partial_x Ez
-	m1 = 0.5*(invmur[k][j][i] + invmur[km1][j][i]);//Hz(I,J,k)
-	m2 = 0.5*(invmur[k][jm1][i] + invmur[km1][jm1][i]);//Hz(I,J-1,k)
-	m3 = 0.5*(invmur[k][j][i] + invmur[k][jm1][i]);//Hy(I,j,K)
-	m4 = 0.5*(invmur[km1][j][i] + invmur[km1][jm1][i]);//Hy(I,j,K-1)
-	t1 *= m1;
-	t2 *= m2;
-	t3 *= m3;
-	t4 *= m4;
-	Ax = (t1-t2)/d2[j] - (t3-t4)/d3[k] - I_omega_mu0*sigma11_*Ex[k][j][i];
+	vol = d1s[i]*d2[j]*d3[k];
+	mu1 = fv_mu_z(invmur, d3s, k, j, i, km1, j, i);
+	w1 = mu1*vol/d2[j];
+	mu2 = fv_mu_z(invmur, d3s, k, jm1, i, km1, jm1, i);
+	w2 = mu2*vol/d2[j];
+	mu3 = fv_mu_y(invmur, d2s, k, j, i, k, jm1, i);
+	w3 = mu3*vol/d3[k];
+	mu4 = fv_mu_y(invmur, d2s, km1, j, i, km1, jm1, i);
+	w4 = mu4*vol/d3[k];
+	Ax = (w1*t1 - w2*t2 - w3*t3 + w4*t4) - I_omega_mu0*sigma11_*Ex[k][j][i];
 	b[ii] = bx[k][j][i] - Ax;
 	//jj = col_ind-3;
-	A[ii][0] = (j>1)?-m2/(d2s[jm1]*d2[j]):0;//coefficient for Ex(I,j-1,k)
+	A[ii][0] = (j>1)?-w2/(d2s[jm1]):0;//coefficient for Ex(I,j-1,k)
 	//jj = col_ind-2;
 	A[ii][1] = 0;
 	//jj = col_ind-1;
 	A[ii][2] = 0;
 	//jj = col_ind;
-	A[ii][3] = m2/(d1s[i]*d2[j]);//coefficient for Ey(i,J-1,k)
+	A[ii][3] = w2/(d1s[i]);//coefficient for Ey(i,J-1,k)
 	//jj = col_ind+1;
 	A[ii][4] = 0;//coeffient for Ex(I-1,j,k)
 	//jj = col_ind+2;
-	A[ii][5] = (m1/d2s[j] + m2/d2s[jm1])/d2[j] + (m3/d3s[k] + m4/d3s[km1])/d3[k] - I_omega_mu0*sigma11_;//coefficient for Ex(I,j,k)
+	A[ii][5] = (w1/(d2s[j]) + w2/(d2s[jm1])) + (w3/(d3s[k]) + w4/(d3s[km1])) - I_omega_mu0*sigma11_;//coefficient for Ex(I,j,k)
 	//jj = col_ind+3;
-	A[ii][6] = m4/(d1s[i]*d3[k]);//coefficient for Ez(i,j,K-1)
+	A[ii][6] = w4/(d1s[i]);//coefficient for Ez(i,j,K-1)
 	//jj = col_ind+4;
-	A[ii][7] = -m3/(d1s[i]*d3[k]);//coefficient for Ez(i,j,K)
+	A[ii][7] = -w3/(d1s[i]);//coefficient for Ez(i,j,K)
 	//jj = col_ind+5;
-	A[ii][8] = -m1/(d1s[i]*d2[j]);//coefficient for Ey(i,J,k)
+	A[ii][8] = -w1/(d1s[i]);//coefficient for Ey(i,J,k)
 	//jj = col_ind+6;
 	A[ii][9] = 0;
 	//jj = col_ind+7;
-	A[ii][10] = (j<n2-1)?-m1/(d2s[j]*d2[j]):0.;//coefficient for Ex(I,j+1,k)
+	A[ii][10] = (j<n2-1)?-w1/(d2s[j]):0.;//coefficient for Ex(I,j+1,k)
 		
 	//Ez(i,j,K-1)
 	ii = row_ind+3;
-	sigma33_ = 0.25*(sigma33[km1][j][i] + sigma33[km1][j][im1] + sigma33[km1][jm1][i] + sigma33[km1][jm1][im1]);
+	sigma33_ = 0.25*(sigma33[km1][j][i]*d1s[i]*d2s[j]*d3s[km1] + sigma33[km1][j][im1]*d1s[im1]*d2s[j]*d3s[km1] + sigma33[km1][jm1][i]*d1s[i]*d2s[jm1]*d3s[km1] + sigma33[km1][jm1][im1]*d1s[im1]*d2s[jm1]*d3s[km1]);
 	t1 = (Ex[k][j][i]-Ex[km1][j][i])/d3s[km1] - (Ez[km1][j][ip1]-Ez[km1][j][i])/d1s[i];//\partial_z Ex - \partial_x Ez
 	t2 = (Ex[k][j][im1]-Ex[km1][j][im1])/d3s[km1] - (Ez[km1][j][i]-Ez[km1][j][im1])/d1s[im1];//\partial_z Ex - \partial_x Ez
 	t3 = (Ez[km1][jp1][i]-Ez[km1][j][i])/d2s[j] - (Ey[k][j][i]-Ey[km1][j][i])/d3s[km1];//\partial_y Ez - \partial_z Ey
 	t4 = (Ez[km1][j][i]-Ez[km1][jm1][i])/d2s[jm1] - (Ey[k][jm1][i]-Ey[km1][jm1][i])/d3s[km1];//\partial_y Ez - \partial_z Ey
-	m1 = 0.5*(invmur[km1][j][i] + invmur[km1][jm1][i]);//Hy(I,j,K-1)
-	m2 = 0.5*(invmur[km1][j][im1] + invmur[km1][jm1][im1]);//Hy(I-1,j,K-1)
-	m3 = 0.5*(invmur[km1][j][i] + invmur[km1][j][im1]);//Hx(i,J,K-1)
-	m4 = 0.5*(invmur[km1][jm1][i] + invmur[km1][jm1][im1]);//Hx(i,J-1,K-1)
-	t1 *= m1;
-	t2 *= m2;
-	t3 *= m3;
-	t4 *= m4;
-	Ax = (t1-t2)/d1[i] - (t3-t4)/d2[j] - I_omega_mu0*sigma33_*Ez[km1][j][i];
+	vol = d1[i]*d2[j]*d3s[km1];
+	mu1 = fv_mu_y(invmur, d2s, km1, j, i, km1, jm1, i);
+	w1 = mu1*vol/d1[i];
+	mu2 = fv_mu_y(invmur, d2s, km1, j, im1, km1, jm1, im1);
+	w2 = mu2*vol/d1[i];
+	mu3 = fv_mu_x(invmur, d1s, km1, j, i, km1, j, im1);
+	w3 = mu3*vol/d2[j];
+	mu4 = fv_mu_x(invmur, d1s, km1, jm1, i, km1, jm1, im1);
+	w4 = mu4*vol/d2[j];
+	Ax = (w1*t1 - w2*t2 - w3*t3 + w4*t4) - I_omega_mu0*sigma33_*Ez[km1][j][i];
 	b[ii] = bz[km1][j][i] - Ax;
 	//jj = col_ind-2;
-	A[ii][0] = (j>1)?-m4/(d2s[jm1]*d2[j]):0;//coefficient for Ez(i,j-1,K-1)
+	A[ii][0] = (j>1)?-w4/(d2s[jm1]):0;//coefficient for Ez(i,j-1,K-1)
 	//jj = col_ind-1;
 	A[ii][1] = 0;
 	//jj = col_ind;
-	A[ii][2] = -m4/(d3s[km1]*d2[j]);//coefficient for Ey(i,J-1,k)
+	A[ii][2] = -w4/(d3s[km1]);//coefficient for Ey(i,J-1,k)
 	//jj = col_ind+1;
-	A[ii][3] = -m2/(d3s[km1]*d1[i]);//coefficient for Ex(I-1,j,k)
+	A[ii][3] = -w2/(d3s[km1]);//coefficient for Ex(I-1,j,k)
 	//jj = col_ind+2;
-	A[ii][4] = m1/(d3s[km1]*d1[i]);//coefficient for Ex(I,j,k)
+	A[ii][4] = w1/(d3s[km1]);//coefficient for Ex(I,j,k)
 	//jj = col_ind+3;
-	A[ii][5] = (m1/d1s[i] + m2/d1s[im1])/d1[i] + (m3/d2s[j] + m4/d2s[jm1])/d2[j] - I_omega_mu0*sigma33_;//coefficient for Ez(i,j,K-1)
+	A[ii][5] = (w1/(d1s[i]) + w2/(d1s[im1])) + (w3/(d2s[j]) + w4/(d2s[jm1])) - I_omega_mu0*sigma33_;//coefficient for Ez(i,j,K-1)
 	//jj = col_ind+4;
 	A[ii][6] = 0;//coefficient for Ez(i,j,K)
 	//jj = col_ind+5;
-	A[ii][7] = m3/(d3s[km1]*d2[j]);//coefficient for Ey(i,J,k)
+	A[ii][7] = w3/(d3s[km1]);//coefficient for Ey(i,J,k)
 	//jj = col_ind+6;
 	A[ii][8] = 0;
 	//jj = col_ind+7;
 	A[ii][9] = 0;
 	//jj = col_ind+8;
-	A[ii][10] = (j<n2-1)?-m3/(d2s[j]*d2[j]):0.;//coefficient for Ez(i,j+1,K-1)
+	A[ii][10] = (j<n2-1)?-w3/(d2s[j]):0.;//coefficient for Ez(i,j+1,K-1)
 	
 	//Ez(i,j,K)
 	ii = row_ind+4;
-	sigma33_ = 0.25*(sigma33[k][j][i] + sigma33[k][j][im1] + sigma33[k][jm1][i] + sigma33[k][jm1][im1]);
+	sigma33_ = 0.25*(sigma33[k][j][i]*d1s[i]*d2s[j]*d3s[k] + sigma33[k][j][im1]*d1s[im1]*d2s[j]*d3s[k] + sigma33[k][jm1][i]*d1s[i]*d2s[jm1]*d3s[k] + sigma33[k][jm1][im1]*d1s[im1]*d2s[jm1]*d3s[k]);
 	t1 = (Ex[kp1][j][i]-Ex[k][j][i])/d3s[k] - (Ez[k][j][ip1]-Ez[k][j][i])/d1s[i];//\partial_z Ex -\partial_x Ez
 	t2 = (Ex[kp1][j][im1]-Ex[k][j][im1])/d3s[k] - (Ez[k][j][i]-Ez[k][j][im1])/d1s[im1];//\partial_z Ex - \partial_x Ez
 	t3 = (Ez[k][jp1][i]-Ez[k][j][i])/d2s[j] - (Ey[kp1][j][i]-Ey[k][j][i])/d3s[k];//\partial_y Ez - \partial_z Ey
 	t4 = (Ez[k][j][i]-Ez[k][jm1][i])/d2s[jm1] - (Ey[kp1][jm1][i]-Ey[k][jm1][i])/d3s[k];//\partial_y Ez - \partial_z Ey
-	m1 = 0.5*(invmur[k][j][i] + invmur[k][jm1][i]);//Hy(I,j,K)
-	m2 = 0.5*(invmur[k][j][im1] + invmur[k][jm1][im1]);//Hy(I-1,j,K)
-	m3 = 0.5*(invmur[k][j][i] + invmur[k][j][im1]);//Hx(i,J,K)
-	m4 = 0.5*(invmur[k][jm1][i] + invmur[k][jm1][im1]);//Hx(i,J-1,K)
-	t1 *= m1;
-	t2 *= m2;
-	t3 *= m3;
-	t4 *= m4;
-	Ax = (t1-t2)/d1[i] - (t3-t4)/d2[j] - I_omega_mu0*sigma33_*Ez[k][j][i];
+	vol = d1[i]*d2[j]*d3s[k];
+	mu1 = fv_mu_y(invmur, d2s, k, j, i, k, jm1, i);
+	w1 = mu1*vol/d1[i];
+	mu2 = fv_mu_y(invmur, d2s, k, j, im1, k, jm1, im1);
+	w2 = mu2*vol/d1[i];
+	mu3 = fv_mu_x(invmur, d1s, k, j, i, k, j, im1);
+	w3 = mu3*vol/d2[j];
+	mu4 = fv_mu_x(invmur, d1s, k, jm1, i, k, jm1, im1);
+	w4 = mu4*vol/d2[j];
+	Ax = (w1*t1 - w2*t2 - w3*t3 + w4*t4) - I_omega_mu0*sigma33_*Ez[k][j][i];
 	b[ii] = bz[k][j][i] - Ax;
 	//jj = col_ind-1;
-	A[ii][0] = (j>1)?-m4/(d2s[jm1]*d2[j]):0.;//coefficient for Ez(i,j-1,K)
+	A[ii][0] = (j>1)?-w4/(d2s[jm1]):0.;//coefficient for Ez(i,j-1,K)
 	//jj = col_ind;
-	A[ii][1] = m4/(d3s[k]*d2[j]);//coefficient for Ey(i,J-1,k)
+	A[ii][1] = w4/(d3s[k]);//coefficient for Ey(i,J-1,k)
 	//jj = col_ind+1;
-	A[ii][2] = m2/(d3s[k]*d1[i]);//coefficient for Ex(I-1,j,k)
+	A[ii][2] = w2/(d3s[k]);//coefficient for Ex(I-1,j,k)
 	//jj = col_ind+2;
-	A[ii][3] = -m1/(d3s[k]*d1[i]);//coefficient for Ex(I,j,k)
+	A[ii][3] = -w1/(d3s[k]);//coefficient for Ex(I,j,k)
 	//jj = col_ind+3;
 	A[ii][4] = 0;//coefficient for Ez(i,j,K-1)
 	//jj = col_ind+4;
-	A[ii][5] = (m1/d1s[i] + m2/d1s[im1])/d1[i] + (m3/d2s[j] + m4/d2s[jm1])/d2[j] - I_omega_mu0*sigma33_;//coefficient for Ez(i,j,K)
+	A[ii][5] = (w1/(d1s[i]) + w2/(d1s[im1])) + (w3/(d2s[j]) + w4/(d2s[jm1])) - I_omega_mu0*sigma33_;//coefficient for Ez(i,j,K)
 	//jj = col_ind+5;
-	A[ii][6] = -m3/(d3s[k]*d2[j]);//coefficient for Ey(i,J,k)
+	A[ii][6] = -w3/(d3s[k]);//coefficient for Ey(i,J,k)
 	//jj = col_ind+6;
 	A[ii][7] = 0;
 	//jj = col_ind+7;
@@ -930,39 +982,40 @@ void line_gauss_seidel_y(gmg_t *gmg, int lev, int iter)
 	//jj = col_ind+8;
 	A[ii][9] = 0;
 	//jj = col_ind+9;
-	A[ii][10] = (j<n2-1)?-m3/(d2s[j]*d2[j]):0.;//coefficient for Ez(i,j+1,K)
+	A[ii][10] = (j<n2-1)?-w3/(d2s[j]):0.;//coefficient for Ez(i,j+1,K)
 		
 	//Ey(i,J,k)
 	ii = row_ind+5;
-	m1 = 0.5*(invmur[k][j][i] + invmur[k][j][im1]);//Hx(i,J,K)
-	m2 = 0.5*(invmur[km1][j][i] + invmur[km1][j][im1]);//Hx(i,J,K-1)
-	m3 = 0.5*(invmur[k][j][i] + invmur[km1][j][i]);//Hz(I,J,k)
-	m4 = 0.5*(invmur[k][j][im1] + invmur[km1][j][im1]);//Hz(I-1,J,k)
+	vol = d1[i]*d2s[j]*d3[k];
+	mu1 = fv_mu_x(invmur, d1s, k, j, i, k, j, im1);
+	w1 = mu1*vol/d3[k];
+	mu2 = fv_mu_x(invmur, d1s, km1, j, i, km1, j, im1);
+	w2 = mu2*vol/d3[k];
+	mu3 = fv_mu_z(invmur, d3s, k, j, i, km1, j, i);
+	w3 = mu3*vol/d1[i];
+	mu4 = fv_mu_z(invmur, d3s, k, j, im1, km1, j, im1);
+	w4 = mu4*vol/d1[i];
 	//jj = col_ind;
 	A[ii][0] = 0;//coefficient for Ey(i,J-1,k)
 	//jj = col_ind+1;
-	A[ii][1] = m4/(d2s[j]*d1[i]);//coefficient for Ex(I-1,j,k)
+	A[ii][1] = w4/(d2s[j]);//coefficient for Ex(I-1,j,k)
 	//jj = col_ind+2;
-	A[ii][2] = -m3/(d2s[j]*d1[i]);//coefficient for Ex(I,j,k)
+	A[ii][2] = -w3/(d2s[j]);//coefficient for Ex(I,j,k)
 	//jj = col_ind+3;
-	A[ii][3] = m2/(d2s[j]*d3[k]);//coefficient for Ez(i,j,K-1)
+	A[ii][3] = w2/(d2s[j]);//coefficient for Ez(i,j,K-1)
 	//jj = col_ind+4;
-	A[ii][4] = -m1/(d2s[j]*d3[k]);//coefficient for Ez(i,j,K)
+	A[ii][4] = -w1/(d2s[j]);//coefficient for Ez(i,j,K)
 	if(j==n2-1){
-	  sigma22_ = 0.25*(sigma22[k][j][i] + sigma22[k][j][im1] + sigma22[km1][j][i] + sigma22[km1][j][im1]);
+	  sigma22_ = 0.25*(sigma22[k][j][i]*d1s[i]*d2s[j]*d3s[k] + sigma22[k][j][im1]*d1s[im1]*d2s[j]*d3s[k] + sigma22[km1][j][i]*d1s[i]*d2s[j]*d3s[km1] + sigma22[km1][j][im1]*d1s[im1]*d2s[j]*d3s[km1]);
 	  t1 = (Ez[k][jp1][i]-Ez[k][j][i])/d2s[j] - (Ey[kp1][j][i]-Ey[k][j][i])/d3s[k];//\partial_y Ez - \partial_z Ey
 	  t2 = (Ez[km1][jp1][i]-Ez[km1][j][i])/d2s[j] - (Ey[k][j][i]-Ey[km1][j][i])/d3s[km1];//\partial_y Ez - \partial_z Ey
 	  t3 = (Ey[k][j][ip1]-Ey[k][j][i])/d1s[i] - (Ex[k][jp1][i]-Ex[k][j][i])/d2s[j];//\partial_x Ey - \partial_y Ex
 	  t4 = (Ey[k][j][i]-Ey[k][j][im1])/d1s[im1] - (Ex[k][jp1][im1]-Ex[k][j][im1])/d2s[j];//\partial_x Ey - \partial_y Ex
-	  t1 *= m1;
-	  t2 *= m2;
-	  t3 *= m3;
-	  t4 *= m4;
-	  Ax = (t1-t2)/d3[k] - (t3-t4)/d1[i] - I_omega_mu0*sigma22_*Ey[k][j][i];
+	  Ax = (w1*t1 - w2*t2 - w3*t3 + w4*t4) - I_omega_mu0*sigma22_*Ey[k][j][i];
 	  b[ii] = by[k][j][i] - Ax;
 
 	  //jj = col_ind+5;
-	  A[ii][5] = (m1/d3s[k] + m2/d3s[km1])/d3[k] + (m3/d1s[i] + m4/d1s[im1])/d1[i] - I_omega_mu0*sigma22_;//coefficient for Ey(i,J,k)
+	  A[ii][5] = (w1/(d3s[k]) + w2/(d3s[km1])) + (w3/(d1s[i]) + w4/(d1s[im1])) - I_omega_mu0*sigma22_;//coefficient for Ey(i,J,k)
 	}
       }
       ilu0_solve(&A[0][0], b, nr);
@@ -1003,7 +1056,9 @@ void line_gauss_seidel_z(gmg_t *gmg, int lev, int iter)
   complex ***bx, ***by, ***bz;
   double ***sigma11, ***sigma22, ***sigma33, ***invmur;
   double sigma11_, sigma22_, sigma33_;
-  double m1, m2, m3, m4;
+  double mu1, mu2, mu3, mu4;
+  double w1, w2, w3, w4;
+  double vol;
   complex **A, *b, Ax;
   int row_ind, ii, nr;
 
@@ -1030,7 +1085,6 @@ void line_gauss_seidel_z(gmg_t *gmg, int lev, int iter)
   nr = 5*n3-4;//nr rows in total
   A = alloc2complex(11, nr);//every row has 11 non-zeros,
   b = alloc1complex(nr);
-  
   
   int jbeg, jend, jstep, ibeg, iend, istep;
   if(iter%2==1){
@@ -1070,53 +1124,55 @@ void line_gauss_seidel_z(gmg_t *gmg, int lev, int iter)
 
 	//Ez(i,j,K-1)
 	ii = row_ind;
-	sigma33_ = 0.25*(sigma33[km1][j][i] + sigma33[km1][j][im1] + sigma33[km1][jm1][i] + sigma33[km1][jm1][im1]);
+	sigma33_ = 0.25*(sigma33[km1][j][i]*d1s[i]*d2s[j]*d3s[km1] + sigma33[km1][j][im1]*d1s[im1]*d2s[j]*d3s[km1] + sigma33[km1][jm1][i]*d1s[i]*d2s[jm1]*d3s[km1] + sigma33[km1][jm1][im1]*d1s[im1]*d2s[jm1]*d3s[km1]);
 	t1 = (Ex[k][j][i]-Ex[km1][j][i])/d3s[km1] - (Ez[km1][j][ip1]-Ez[km1][j][i])/d1s[i];//\partial_z Ex - \partial_x Ez
 	t2 = (Ex[k][j][im1]-Ex[km1][j][im1])/d3s[km1] - (Ez[km1][j][i]-Ez[km1][j][im1])/d1s[im1];//\partial_z Ex -\partial_x Ez
 	t3 = (Ez[km1][jp1][i]-Ez[km1][j][i])/d2s[j] - (Ey[k][j][i]-Ey[km1][j][i])/d3s[km1];//\partial_y Ez - \partial_z Ey
 	t4 = (Ez[km1][j][i]-Ez[km1][jm1][i])/d2s[jm1] - (Ey[k][jm1][i]-Ey[km1][jm1][i])/d3s[km1];//\partial_y Ez - \partial_z Ey
-	m1 = 0.5*(invmur[km1][j][i] + invmur[km1][jm1][i]);//Hy(I,j,K-1)
-	m2 = 0.5*(invmur[km1][j][im1] + invmur[km1][jm1][im1]);//Hy(I-1,j,K-1)
-	m3 = 0.5*(invmur[km1][j][i] + invmur[km1][j][im1]);//Hx(i,J,K-1)
-	m4 = 0.5*(invmur[km1][jm1][i] + invmur[km1][jm1][im1]);//Hx(i,J-1,K-1)
-	t1 *= m1;
-	t2 *= m2;
-	t3 *= m3;
-	t4 *= m4;
-	Ax = (t1-t2)/d1[i] - (t3-t4)/d2[j] - I_omega_mu0*sigma33_*Ez[km1][j][i];
+	vol = d1[i]*d2[j]*d3s[km1];
+	mu1 = fv_mu_y(invmur, d2s, km1, j, i, km1, jm1, i);
+	w1 = mu1*vol/d1[i];
+	mu2 = fv_mu_y(invmur, d2s, km1, j, im1, km1, jm1, im1);
+	w2 = mu2*vol/d1[i];
+	mu3 = fv_mu_x(invmur, d1s, km1, j, i, km1, j, im1);
+	w3 = mu3*vol/d2[j];
+	mu4 = fv_mu_x(invmur, d1s, km1, jm1, i, km1, jm1, im1);
+	w4 = mu4*vol/d2[j];
+	Ax = (w1*t1 - w2*t2 - w3*t3 + w4*t4) - I_omega_mu0*sigma33_*Ez[km1][j][i];
 	b[ii] = bz[km1][j][i] - Ax;
 	//jj = col_ind;
-	A[ii][5] = (m1/d1s[i] + m2/d1s[im1])/d1[i] + (m3/d2s[j] + m4/d2s[jm1])/d2[j] - I_omega_mu0*sigma33_;//coefficient for Ez(i,j,K-1)
+	A[ii][5] = (w1/(d1s[i]) + w2/(d1s[im1])) + (w3/(d2s[j]) + w4/(d2s[jm1])) - I_omega_mu0*sigma33_;//coefficient for Ez(i,j,K-1)
 	//jj = col_ind+1;
-	A[ii][6] = -m2/(d3s[km1]*d1[i]);//coefficient for Ex(I-1,j,k)
+	A[ii][6] = -w2/(d3s[km1]);//coefficient for Ex(I-1,j,k)
 	//jj = col_ind+2;
-	A[ii][7] = m1/(d3s[km1]*d1[i]);//coefficient for Ex(I,j,k)
+	A[ii][7] = w1/(d3s[km1]);//coefficient for Ex(I,j,k)
 	//jj = col_ind+3;
-	A[ii][8] = -m4/(d3s[km1]*d2[j]);//coefficient for Ey(i,J-1,k)
+	A[ii][8] = -w4/(d3s[km1]);//coefficient for Ey(i,J-1,k)
 	//jj = col_ind+4;
-	A[ii][9] = m3/(d3s[km1]*d2[j]);//coefficient for Ey(i,J,k)
+	A[ii][9] = w3/(d3s[km1]);//coefficient for Ey(i,J,k)
 	//jj = col_ind+5;
 	A[ii][10] = 0;//coefficient for Ez(i,j,K)
 
 	//Ex(I-1,j,k)
 	ii = row_ind+1;
-	sigma11_ = 0.25*(sigma11[k][j][im1] + sigma11[k][jm1][im1] + sigma11[km1][j][im1] + sigma11[km1][jm1][im1]);
+	sigma11_ = 0.25*(sigma11[k][j][im1]*d1s[im1]*d2s[j]*d3s[k] + sigma11[k][jm1][im1]*d1s[im1]*d2s[jm1]*d3s[k] + sigma11[km1][j][im1]*d1s[im1]*d2s[j]*d3s[km1] + sigma11[km1][jm1][im1]*d1s[im1]*d2s[jm1]*d3s[km1]);
 	t1 = (Ey[k][j][i] - Ey[k][j][im1])/d1s[im1] - (Ex[k][jp1][im1] - Ex[k][j][im1])/d2s[j];//\partial_x Ey - \partial_y Ex
 	t2 = (Ey[k][jm1][i] - Ey[k][jm1][im1])/d1s[im1] - (Ex[k][j][im1] - Ex[k][jm1][im1])/d2s[jm1];//\partial_x Ey - \partial_y Ex
 	t3 = (Ex[kp1][j][im1] - Ex[k][j][im1])/d3s[k] - (Ez[k][j][i] - Ez[k][j][im1])/d1s[im1];//\partial_z Ex - \partial_x Ez
 	t4 = (Ex[k][j][im1] - Ex[km1][j][im1])/d3s[km1] - (Ez[km1][j][i] - Ez[km1][j][im1])/d1s[im1];//\partial_z Ex - \partial_x Ez
-	m1 = 0.5*(invmur[k][j][im1] + invmur[km1][j][im1]);//Hz(I-1,J,k)
-	m2 = 0.5*(invmur[k][jm1][im1] + invmur[km1][jm1][im1]);//Hz(I-1,J-1,k)
-	m3 = 0.5*(invmur[k][j][im1] + invmur[k][jm1][im1]);//Hy(I-1,j,K)
-	m4 = 0.5*(invmur[km1][j][im1] + invmur[km1][jm1][im1]);//Hy(I-1,j,K-1)
-	t1 *= m1;
-	t2 *= m2;
-	t3 *= m3;
-	t4 *= m4;
-	Ax =  (t1-t2)/d2[j] - (t3-t4)/d3[k] - I_omega_mu0*sigma11_*Ex[k][j][im1];
+	vol = d1s[im1]*d2[j]*d3[k];
+	mu1 = fv_mu_z(invmur, d3s, k, j, im1, km1, j, im1);
+	w1 = mu1*vol/d2[j];
+	mu2 = fv_mu_z(invmur, d3s, k, jm1, im1, km1, jm1, im1);
+	w2 = mu2*vol/d2[j];
+	mu3 = fv_mu_y(invmur, d2s, k, j, im1, k, jm1, im1);
+	w3 = mu3*vol/d3[k];
+	mu4 = fv_mu_y(invmur, d2s, km1, j, im1, km1, jm1, im1);
+	w4 = mu4*vol/d3[k];
+	Ax = (w1*t1 - w2*t2 - w3*t3 + w4*t4) - I_omega_mu0*sigma11_*Ex[k][j][im1];
 	b[ii] = bx[k][j][im1] - Ax;
 	//jj = col_ind-4;
-	A[ii][0] = (k>1)?-m4/(d3s[km1]*d3[k]):0.;//coeffient for Ex(I-1,j,k-1)
+	A[ii][0] = (k>1)?-w4/(d3s[km1]):0.;//coeffient for Ex(I-1,j,k-1)
 	//jj = col_ind-3;
 	A[ii][1] = 0;
 	//jj = col_ind-2;
@@ -1124,131 +1180,134 @@ void line_gauss_seidel_z(gmg_t *gmg, int lev, int iter)
 	//jj = col_ind-1;
 	A[ii][3] = 0;
 	//jj = col_ind;
-	A[ii][4] = -m4/(d1s[im1]*d3[k]);//coefficient for Ez(i,j,K-1)
+	A[ii][4] = -w4/(d1s[im1]);//coefficient for Ez(i,j,K-1)
 	//jj = col_ind+1;
-	A[ii][5] = (m1/d2s[j] + m2/d2s[jm1])/d2[j] + (m3/d3s[k] + m4/d3s[km1])/d3[k] - I_omega_mu0*sigma11_;//coeffient for Ex(I-1,j,k)
+	A[ii][5] = (w1/(d2s[j]) + w2/(d2s[jm1])) + (w3/(d3s[k]) + w4/(d3s[km1])) - I_omega_mu0*sigma11_;//coeffient for Ex(I-1,j,k)
 	//jj = col_ind+2;
 	A[ii][6] = 0;//coefficient for Ex(I,j,k)
 	//jj = col_ind+3;
-	A[ii][7] = -m2/(d1s[im1]*d2[j]);//coefficient for Ey(i,J-1,k)
+	A[ii][7] = -w2/(d1s[im1]);//coefficient for Ey(i,J-1,k)
 	//jj = col_ind+4;
-	A[ii][8] = m1/(d1s[im1]*d2[j]);//coefficient for Ey(i,J,k)
+	A[ii][8] = w1/(d1s[im1]);//coefficient for Ey(i,J,k)
 	//jj = col_ind+5;
-	A[ii][9] = m3/(d1s[im1]*d3[k]);//coefficient for Ez(i,j,K)
+	A[ii][9] = w3/(d1s[im1]);//coefficient for Ez(i,j,K)
 	//jj = col_ind+6;
-	A[ii][10] = (k<n3-1)?-m3/(d3s[k]*d3[k]):0;//coeffient for Ex(I-1,j,k+1)
+	A[ii][10] = (k<n3-1)?-w3/(d3s[k]):0;//coeffient for Ex(I-1,j,k+1)
 
 	//Ex(I,j,k)
 	ii = row_ind+2;
-	sigma11_ = 0.25*(sigma11[k][j][i] + sigma11[k][jm1][i] + sigma11[km1][j][i] + sigma11[km1][jm1][i]);
+	sigma11_ = 0.25*(sigma11[k][j][i]*d1s[i]*d2s[j]*d3s[k] + sigma11[k][jm1][i]*d1s[i]*d2s[jm1]*d3s[k] + sigma11[km1][j][i]*d1s[i]*d2s[j]*d3s[km1] + sigma11[km1][jm1][i]*d1s[i]*d2s[jm1]*d3s[km1]);
 	t1 = (Ey[k][j][ip1] - Ey[k][j][i])/d1s[i] - (Ex[k][jp1][i] - Ex[k][j][i])/d2s[j];//\partial_x Ey - \partial_y Ex
 	t2 = (Ey[k][jm1][ip1] - Ey[k][jm1][i])/d1s[i] - (Ex[k][j][i] - Ex[k][jm1][i])/d2s[jm1];//\partial_x Ey - \partial_y Ex
 	t3 = (Ex[kp1][j][i] - Ex[k][j][i])/d3s[k] - (Ez[k][j][ip1] - Ez[k][j][i])/d1s[i];//\partial_z Ex - \partial_x Ez
 	t4 = (Ex[k][j][i] - Ex[km1][j][i])/d3s[km1] - (Ez[km1][j][ip1] - Ez[km1][j][i])/d1s[i];//\partial_z Ex - \partial_x Ez
-	m1 = 0.5*(invmur[k][j][i] + invmur[km1][j][i]);//Hz(I,J,k)
-	m2 = 0.5*(invmur[k][jm1][i] + invmur[km1][jm1][i]);//Hz(I,J-1,k)
-	m3 = 0.5*(invmur[k][j][i] + invmur[k][jm1][i]);//Hy(I,j,K)
-	m4 = 0.5*(invmur[km1][j][i] + invmur[km1][jm1][i]);//Hy(I,j,K-1)
-	t1 *= m1;
-	t2 *= m2;
-	t3 *= m3;
-	t4 *= m4;
-	Ax = (t1-t2)/d2[j] - (t3-t4)/d3[k] - I_omega_mu0*sigma11_*Ex[k][j][i];
+	vol = d1s[i]*d2[j]*d3[k];
+	mu1 = fv_mu_z(invmur, d3s, k, j, i, km1, j, i);
+	w1 = mu1*vol/d2[j];
+	mu2 = fv_mu_z(invmur, d3s, k, jm1, i, km1, jm1, i);
+	w2 = mu2*vol/d2[j];
+	mu3 = fv_mu_y(invmur, d2s, k, j, i, k, jm1, i);
+	w3 = mu3*vol/d3[k];
+	mu4 = fv_mu_y(invmur, d2s, km1, j, i, km1, jm1, i);
+	w4 = mu4*vol/d3[k];
+	Ax = (w1*t1 - w2*t2 - w3*t3 + w4*t4) - I_omega_mu0*sigma11_*Ex[k][j][i];
 	b[ii] = bx[k][j][i] - Ax;
 	//jj = col_ind-3;
-	A[ii][0] = (k>1)?-m4/(d3s[km1]*d3[k]):0;//coeffient for Ex(I,j,k-1)
+	A[ii][0] = (k>1)?-w4/(d3s[km1]):0;//coeffient for Ex(I,j,k-1)
 	//jj = col_ind-2;
 	A[ii][1] = 0;
 	//jj = col_ind-1;
 	A[ii][2] = 0;
 	//jj = col_ind;
-	A[ii][3] = m4/(d1s[i]*d3[k]);//coefficient for Ez(i,j,K-1)
+	A[ii][3] = w4/(d1s[i]);//coefficient for Ez(i,j,K-1)
 	//jj = col_ind+1;
 	A[ii][4] = 0;//coeffient for Ex(I-1,j,k)
 	//jj = col_ind+2;
-	A[ii][5] = (m1/d2s[j] + m2/d2s[jm1])/d2[j] + (m3/d3s[k] + m4/d3s[km1])/d3[k] - I_omega_mu0*sigma11_;//coefficient for Ex(I,j,k)
+	A[ii][5] = (w1/(d2s[j]) + w2/(d2s[jm1])) + (w3/(d3s[k]) + w4/(d3s[km1])) - I_omega_mu0*sigma11_;//coefficient for Ex(I,j,k)
 	//jj = col_ind+3;
-	A[ii][6] = m2/(d1s[i]*d2[j]);//coefficient for Ey(i,J-1,k)
+	A[ii][6] = w2/(d1s[i]);//coefficient for Ey(i,J-1,k)
 	//jj = col_ind+4;
-	A[ii][7] = -m1/(d1s[i]*d2[j]);//coefficient for Ey(i,J,k)
+	A[ii][7] = -w1/(d1s[i]);//coefficient for Ey(i,J,k)
 	//jj = col_ind+5;
-	A[ii][8] = -m3/(d1s[i]*d3[k]);//coefficient for Ez(i,j,K)
+	A[ii][8] = -w3/(d1s[i]);//coefficient for Ez(i,j,K)
 	//jj = col_ind+6;
 	A[ii][9] = 0;
 	//jj = col_ind+7;
-	A[ii][10] = (k<n3-1)?-m3/(d3s[k]*d3[k]):0.;//coeffient for Ex(I,j,k+1)
+	A[ii][10] = (k<n3-1)?-w3/(d3s[k]):0.;//coeffient for Ex(I,j,k+1)
 
 	//Ey(i,J-1,k)
 	ii = row_ind+3;
-	sigma22_ = 0.25*(sigma22[k][jm1][i] + sigma22[k][jm1][im1] + sigma22[km1][jm1][i] + sigma22[km1][jm1][im1]);
+	sigma22_ = 0.25*(sigma22[k][jm1][i]*d1s[i]*d2s[jm1]*d3s[k] + sigma22[k][jm1][im1]*d1s[im1]*d2s[jm1]*d3s[k] + sigma22[km1][jm1][i]*d1s[i]*d2s[jm1]*d3s[km1] + sigma22[km1][jm1][im1]*d1s[im1]*d2s[jm1]*d3s[km1]);
 	t1 = (Ez[k][j][i]-Ez[k][jm1][i])/d2s[jm1] - (Ey[kp1][jm1][i]-Ey[k][jm1][i])/d3s[k];//\partial_y Ez - \partial_z Ey
 	t2 = (Ez[km1][j][i]-Ez[km1][jm1][i])/d2s[jm1] - (Ey[k][jm1][i]-Ey[km1][jm1][i])/d3s[km1];//\partial_y Ez - \partial_z Ey
 	t3 = (Ey[k][jm1][ip1]-Ey[k][jm1][i])/d1s[i] - (Ex[k][j][i]-Ex[k][jm1][i])/d2s[jm1];//\partial_x Ey - \partial_y Ex
 	t4 = (Ey[k][jm1][i]-Ey[k][jm1][im1])/d1s[im1] - (Ex[k][j][im1]-Ex[k][jm1][im1])/d2s[jm1];//\partial_x Ey - \partial_y Ex
-	m1 = 0.5*(invmur[k][jm1][i] + invmur[k][jm1][im1]);//Hx(i,J-1,K)
-	m2 = 0.5*(invmur[km1][jm1][i] + invmur[km1][jm1][im1]);//Hx(i,J-1,K-1)
-	m3 = 0.5*(invmur[k][jm1][i] + invmur[km1][jm1][i]);//Hz(I,J-1,k)
-	m4 = 0.5*(invmur[k][jm1][im1] + invmur[km1][jm1][im1]);//Hz(I-1,J-1,k)
-	t1 *= m1;
-	t2 *= m2;
-	t3 *= m3;
-	t4 *= m4;
-	Ax = (t1-t2)/d3[k] - (t3-t4)/d1[i] - I_omega_mu0*sigma22_*Ey[k][jm1][i];
+	vol = d1[i]*d2s[jm1]*d3[k];
+	mu1 = fv_mu_x(invmur, d1s, k, jm1, i, k, jm1, im1);
+	w1 = mu1*vol/d3[k];
+	mu2 = fv_mu_x(invmur, d1s, km1, jm1, i, km1, jm1, im1);
+	w2 = mu2*vol/d3[k];
+	mu3 = fv_mu_z(invmur, d3s, k, jm1, i, km1, jm1, i);
+	w3 = mu3*vol/d1[i];
+	mu4 = fv_mu_z(invmur, d3s, k, jm1, im1, km1, jm1, im1);
+	w4 = mu4*vol/d1[i];
+	Ax = (w1*t1 - w2*t2 - w3*t3 + w4*t4) - I_omega_mu0*sigma22_*Ey[k][jm1][i];
 	b[ii] = by[k][jm1][i] - Ax;
 	//jj = col_ind-2;
-	A[ii][0] = (k>1)?-m2/(d3s[km1]*d3[k]):0;//coeffient for Ey(i,J-1,k-1)
+	A[ii][0] = (k>1)?-w2/(d3s[km1]):0;//coeffient for Ey(i,J-1,k-1)
 	//jj = col_ind-1;
 	A[ii][1] = 0;
 	//jj = col_ind;
-	A[ii][2] = -m2/(d2s[jm1]*d3[k]);//coefficient for Ez(i,j,K-1)
+	A[ii][2] = -w2/(d2s[jm1]);//coefficient for Ez(i,j,K-1)
 	//jj = col_ind+1;
-	A[ii][3] = -m4/(d2s[jm1]*d1[i]);//coefficient for Ex(I-1,j,k)
+	A[ii][3] = -w4/(d2s[jm1]);//coefficient for Ex(I-1,j,k)
 	//jj = col_ind+2;
-	A[ii][4] = m3/(d2s[jm1]*d1[i]);//coefficient for Ex(I,j,k)
+	A[ii][4] = w3/(d2s[jm1]);//coefficient for Ex(I,j,k)
 	//jj = col_ind+3;
-	A[ii][5] = (m1/d3s[k] + m2/d3s[km1])/d3[k] + (m3/d1s[i] + m4/d1s[im1])/d1[i] - I_omega_mu0*sigma22_;//coefficient for Ey(i,J-1,k)
+	A[ii][5] = (w1/(d3s[k]) + w2/(d3s[km1])) + (w3/(d1s[i]) + w4/(d1s[im1])) - I_omega_mu0*sigma22_;//coefficient for Ey(i,J-1,k)
 	//jj = col_ind+4;
 	A[ii][6] = 0;//coefficient for Ey(i,J,k)
 	//jj = col_ind+5;
-	A[ii][7] = m1/(d2s[jm1]*d3[k]);//coefficient for Ez(i,j,K)
+	A[ii][7] = w1/(d2s[jm1]);//coefficient for Ez(i,j,K)
 	//jj = col_ind+6;
 	A[ii][8] = 0;
 	//jj = col_ind+7;
 	A[ii][9] = 0;
 	//jj = col_ind+8;
-	A[ii][10] = (k<n3-1)?-m1/(d3s[k]*d3[k]):0;//coeffient for Ey(i,J-1,k+1)
+	A[ii][10] = (k<n3-1)?-w1/(d3s[k]):0;//coeffient for Ey(i,J-1,k+1)
 	
 	//Ey(i,J,k)
 	ii = row_ind+4;
-	sigma22_ = 0.25*(sigma22[k][j][i] + sigma22[k][j][im1] + sigma22[km1][j][i] + sigma22[km1][j][im1]);
+	sigma22_ = 0.25*(sigma22[k][j][i]*d1s[i]*d2s[j]*d3s[k] + sigma22[k][j][im1]*d1s[im1]*d2s[j]*d3s[k] + sigma22[km1][j][i]*d1s[i]*d2s[j]*d3s[km1] + sigma22[km1][j][im1]*d1s[im1]*d2s[j]*d3s[km1]);
 	t1 = (Ez[k][jp1][i]-Ez[k][j][i])/d2s[j] - (Ey[kp1][j][i]-Ey[k][j][i])/d3s[k];//\partial_y Ez - \partial_z Ey
 	t2 = (Ez[km1][jp1][i]-Ez[km1][j][i])/d2s[j] - (Ey[k][j][i]-Ey[km1][j][i])/d3s[km1];//\partial_y Ez - \partial_z Ey
 	t3 = (Ey[k][j][ip1]-Ey[k][j][i])/d1s[i] - (Ex[k][jp1][i]-Ex[k][j][i])/d2s[j];//\partial_x Ey - \partial_y Ex
 	t4 = (Ey[k][j][i]-Ey[k][j][im1])/d1s[im1] - (Ex[k][jp1][im1]-Ex[k][j][im1])/d2s[j];//\partial_x Ey - \partial_y Ex
-	m1 = 0.5*(invmur[k][j][i] + invmur[k][j][im1]);//Hx(i,J,K)
-	m2 = 0.5*(invmur[km1][j][i] + invmur[km1][j][im1]);//Hx(i,J,K-1)
-	m3 = 0.5*(invmur[k][j][i] + invmur[km1][j][i]);//Hz(I,J,k)
-	m4 = 0.5*(invmur[k][j][im1] + invmur[km1][j][im1]);//Hz(I-1,J,k)
-	t1 *= m1;
-	t2 *= m2;
-	t3 *= m3;
-	t4 *= m4;
-	Ax = (t1-t2)/d3[k] - (t3-t4)/d1[i] - I_omega_mu0*sigma22_*Ey[k][j][i];
+	vol = d1[i]*d2s[j]*d3[k];
+	mu1 = fv_mu_x(invmur, d1s, k, j, i, k, j, im1);
+	w1 = mu1*vol/d3[k];
+	mu2 = fv_mu_x(invmur, d1s, km1, j, i, km1, j, im1);
+	w2 = mu2*vol/d3[k];
+	mu3 = fv_mu_z(invmur, d3s, k, j, i, km1, j, i);
+	w3 = mu3*vol/d1[i];
+	mu4 = fv_mu_z(invmur, d3s, k, j, im1, km1, j, im1);
+	w4 = mu4*vol/d1[i];
+	Ax = (w1*t1 - w2*t2 - w3*t3 + w4*t4) - I_omega_mu0*sigma22_*Ey[k][j][i];
 	b[ii] = by[k][j][i] - Ax;
 	//jj = col_ind-1;
-	A[ii][0] = (k>1)?-m2/(d3s[km1]*d3[k]):0;//coeffient for Ey(i,J,k-1)
+	A[ii][0] = (k>1)?-w2/(d3s[km1]):0;//coeffient for Ey(i,J,k-1)
 	//jj = col_ind;
-	A[ii][1] = m2/(d2s[j]*d3[k]);//coefficient for Ez(i,j,K-1)
+	A[ii][1] = w2/(d2s[j]);//coefficient for Ez(i,j,K-1)
 	//jj = col_ind+1;
-	A[ii][2] = m4/(d2s[j]*d1[i]);//coefficient for Ex(I-1,j,k)
+	A[ii][2] = w4/(d2s[j]);//coefficient for Ex(I-1,j,k)
 	//jj = col_ind+2;
-	A[ii][3] = -m3/(d2s[j]*d1[i]);//coefficient for Ex(I,j,k)
+	A[ii][3] = -w3/(d2s[j]);//coefficient for Ex(I,j,k)
 	//jj = col_ind+3;
 	A[ii][4] = 0;//coefficient for Ey(i,J-1,k)
 	//jj = col_ind+4;
-	A[ii][5] = (m1/d3s[k] + m2/d3s[km1])/d3[k] + (m3/d1s[i] + m4/d1s[im1])/d1[i] - I_omega_mu0*sigma22_;//coefficient for Ey(i,J,k)
+	A[ii][5] = (w1/(d3s[k]) + w2/(d3s[km1])) + (w3/(d1s[i]) + w4/(d1s[im1])) - I_omega_mu0*sigma22_;//coefficient for Ey(i,J,k)
 	//jj = col_ind+5;
-	A[ii][6] = -m1/(d2s[j]*d3[k]);//coefficient for Ez(i,j,K)
+	A[ii][6] = -w1/(d2s[j]);//coefficient for Ez(i,j,K)
 	//jj = col_ind+6;
 	A[ii][7] = 0;
 	//jj = col_ind+7;
@@ -1256,39 +1315,40 @@ void line_gauss_seidel_z(gmg_t *gmg, int lev, int iter)
 	//jj = col_ind+8;
 	A[ii][9] = 0;
 	//jj = col_ind+9;
-	A[ii][10] = (k<n3-1)?-m1/(d3s[k]*d3[k]):0;//coeffient for Ey(i,J,k+1)
+	A[ii][10] = (k<n3-1)?-w1/(d3s[k]):0;//coeffient for Ey(i,J,k+1)
 
 	//Ez(i,j,K)
 	ii = row_ind+5;
-	m1 = 0.5*(invmur[k][j][i] + invmur[k][jm1][i]);//Hy(I,j,K)
-	m2 = 0.5*(invmur[k][j][im1] + invmur[k][jm1][im1]);//Hy(I-1,j,K)
-	m3 = 0.5*(invmur[k][j][i] + invmur[k][j][im1]);//Hx(i,J,K)
-	m4 = 0.5*(invmur[k][jm1][i] + invmur[k][jm1][im1]);//Hx(i,J-1,K)
+	vol = d1[i]*d2[j]*d3s[k];
+	mu1 = fv_mu_y(invmur, d2s, k, j, i, k, jm1, i);
+	w1 = mu1*vol/d1[i];
+	mu2 = fv_mu_y(invmur, d2s, k, j, im1, k, jm1, im1);
+	w2 = mu2*vol/d1[i];
+	mu3 = fv_mu_x(invmur, d1s, k, j, i, k, j, im1);
+	w3 = mu3*vol/d2[j];
+	mu4 = fv_mu_x(invmur, d1s, k, jm1, i, k, jm1, im1);
+	w4 = mu4*vol/d2[j];
 	//jj = col_ind;
 	A[ii][0] = 0;//coefficient for Ez(i,j,K-1)
 	//jj = col_ind+1;
-	A[ii][1] = m2/(d3s[k]*d1[i]);//coefficient for Ex(I-1,j,k)
+	A[ii][1] = w2/(d3s[k]);//coefficient for Ex(I-1,j,k)
 	//jj = col_ind+2;
-	A[ii][2] = -m1/(d3s[k]*d1[i]);//coefficient for Ex(I,j,k)
+	A[ii][2] = -w1/(d3s[k]);//coefficient for Ex(I,j,k)
 	//jj = col_ind+3;
-	A[ii][3] = m4/(d3s[k]*d2[j]);//coefficient for Ey(i,J-1,k)
+	A[ii][3] = w4/(d3s[k]);//coefficient for Ey(i,J-1,k)
 	//jj = col_ind+4;
-	A[ii][4] = -m3/(d3s[k]*d2[j]);//coefficient for Ey(i,J,k)
+	A[ii][4] = -w3/(d3s[k]);//coefficient for Ey(i,J,k)
 	if(k==n3-1){
-	  sigma33_ = 0.25*(sigma33[k][j][i] + sigma33[k][j][im1] + sigma33[k][jm1][i] + sigma33[k][jm1][im1]);
+	  sigma33_ = 0.25*(sigma33[k][j][i]*d1s[i]*d2s[j]*d3s[k] + sigma33[k][j][im1]*d1s[im1]*d2s[j]*d3s[k] + sigma33[k][jm1][i]*d1s[i]*d2s[jm1]*d3s[k] + sigma33[k][jm1][im1]*d1s[im1]*d2s[jm1]*d3s[k]);
 	  t1 = (Ex[kp1][j][i]-Ex[k][j][i])/d3s[k] - (Ez[k][j][ip1]-Ez[k][j][i])/d1s[i];//\partial_z Ex - \partial_x Ez
 	  t2 = (Ex[kp1][j][im1]-Ex[k][j][im1])/d3s[k] - (Ez[k][j][i]-Ez[k][j][im1])/d1s[im1];//\partial_z Ex - \partial_x Ez
 	  t3 = (Ez[k][jp1][i]-Ez[k][j][i])/d2s[j] - (Ey[kp1][j][i]-Ey[k][j][i])/d3s[k];//\partial_y Ez - \partial_z Ey
 	  t4 = (Ez[k][j][i]-Ez[k][jm1][i])/d2s[jm1] - (Ey[kp1][jm1][i]-Ey[k][jm1][i])/d3s[k];//\partial_y Ez - \partial_z Ey
-	  t1 *= m1;
-	  t2 *= m2;
-	  t3 *= m3;
-	  t4 *= m4;
-	  Ax = (t1-t2)/d1[i] - (t3-t4)/d2[j] - I_omega_mu0*sigma33_*Ez[k][j][i];
+	  Ax = (w1*t1 - w2*t2 - w3*t3 + w4*t4) - I_omega_mu0*sigma33_*Ez[k][j][i];
 	  b[ii] = bz[k][j][i] - Ax;
 
 	  //jj = col_ind+5;
-	  A[ii][5] = (m1/d1s[i] + m2/d1s[im1])/d1[i] + (m3/d2s[j] + m4/d2s[jm1])/d2[j] - I_omega_mu0*sigma33_;//coefficient for Ez(i,j,K)
+	  A[ii][5] = (w1/(d1s[i]) + w2/(d1s[im1])) + (w3/(d2s[j]) + w4/(d2s[jm1])) - I_omega_mu0*sigma33_;//coefficient for Ez(i,j,K)
 	}
       }
       ilu0_solve(&A[0][0], b, nr);
@@ -1343,6 +1403,9 @@ void residual(gmg_t *gmg, int lev)
   complex ***rx, ***ry, ***rz;
   double ***sigma11, ***sigma22, ***sigma33, ***invmur;
   double sigma11_, sigma22_, sigma33_;
+  double mu1, mu2, mu3, mu4;
+  double w1, w2, w3, w4;
+  double vol;
   
   n1 = gmg[lev].n1;
   n2 = gmg[lev].n2;
@@ -1371,7 +1434,7 @@ void residual(gmg_t *gmg, int lev)
   memcpy(&rx[0][0][0], &bx[0][0][0], n*sizeof(complex));
   memcpy(&ry[0][0][0], &by[0][0][0], n*sizeof(complex));
   memcpy(&rz[0][0][0], &bz[0][0][0], n*sizeof(complex));
-  
+
   for(k=0; k<n3; k++){
     kp1 = MIN(k+1, n3);
     km1 = MAX(k-1, 0);
@@ -1383,44 +1446,68 @@ void residual(gmg_t *gmg, int lev)
 	im1 = MAX(i-1, 0);
 
 	if(j>0 && k>0){
-	  sigma11_ = 0.25*(sigma11[k][j][i] + sigma11[k][jm1][i] + sigma11[km1][j][i] + sigma11[km1][jm1][i]);
-	  t1 = (Ey[k][j][ip1] - Ey[k][j][i])/d1s[i] - (Ex[k][jp1][i] - Ex[k][j][i])/d2s[j];//\partial_x Ey - \partial_y Ex
-	  t2 = (Ey[k][jm1][ip1] - Ey[k][jm1][i])/d1s[i] - (Ex[k][j][i] - Ex[k][jm1][i])/d2s[jm1];//\partial_x Ey - \partial_y Ex
-	  t3 = (Ex[kp1][j][i] - Ex[k][j][i])/d3s[k] - (Ez[k][j][ip1] - Ez[k][j][i])/d1s[i];//\partial_z Ex - \partial_x Ez
-	  t4 = (Ex[k][j][i] - Ex[km1][j][i])/d3s[km1] - (Ez[km1][j][ip1] - Ez[km1][j][i])/d1s[i];//\partial_z Ex - \partial_x Ez
-	  t1 *= 0.5*(invmur[k][j][i] + invmur[km1][j][i]);//Hz(I,J,k)
-	  t2 *= 0.5*(invmur[k][jm1][i] + invmur[km1][jm1][i]);//Hz(I,J-1,k)
-	  t3 *= 0.5*(invmur[k][j][i] + invmur[k][jm1][i]);//Hy(I,j,K)
-	  t4 *= 0.5*(invmur[km1][j][i] + invmur[km1][jm1][i]);//Hy(I,j,K-1)
-	  Ax = ((t1-t2)/d2[j] - (t3-t4)/d3[k]) - I_omega_mu0*sigma11_*Ex[k][j][i];
+	  sigma11_ = 0.25*(sigma11[k][j][i]*d1s[i]*d2s[j]*d3s[k]
+                           + sigma11[k][jm1][i]*d1s[i]*d2s[jm1]*d3s[k]
+                           + sigma11[km1][j][i]*d1s[i]*d2s[j]*d3s[km1]
+                           + sigma11[km1][jm1][i]*d1s[i]*d2s[jm1]*d3s[km1]);
+	  t1 = (Ey[k][j][ip1] - Ey[k][j][i])/d1s[i] - (Ex[k][jp1][i] - Ex[k][j][i])/d2s[j];
+	  t2 = (Ey[k][jm1][ip1] - Ey[k][jm1][i])/d1s[i] - (Ex[k][j][i] - Ex[k][jm1][i])/d2s[jm1];
+	  t3 = (Ex[kp1][j][i] - Ex[k][j][i])/d3s[k] - (Ez[k][j][ip1] - Ez[k][j][i])/d1s[i];
+	  t4 = (Ex[k][j][i] - Ex[km1][j][i])/d3s[km1] - (Ez[km1][j][ip1] - Ez[km1][j][i])/d1s[i];
+	  vol = d1s[i]*d2[j]*d3[k];
+	  mu1 = fv_mu_z(invmur, d3s, k, j, i, km1, j, i);
+	  mu2 = fv_mu_z(invmur, d3s, k, jm1, i, km1, jm1, i);
+	  mu3 = fv_mu_y(invmur, d2s, k, j, i, k, jm1, i);
+	  mu4 = fv_mu_y(invmur, d2s, km1, j, i, km1, jm1, i);
+	  w1 = mu1*vol/d2[j];
+	  w2 = mu2*vol/d2[j];
+	  w3 = mu3*vol/d3[k];
+	  w4 = mu4*vol/d3[k];
+	  Ax = (w1*t1 - w2*t2 - w3*t3 + w4*t4) - I_omega_mu0*sigma11_*Ex[k][j][i];
 	  rx[k][j][i] -= Ax;
 	}
 
 	if(i>0 && k>0){
-	  sigma22_ = 0.25*(sigma22[k][j][i] + sigma22[k][j][im1] + sigma22[km1][j][i] + sigma22[km1][j][im1]);
-	  t1 = (Ez[k][jp1][i]-Ez[k][j][i])/d2s[j] - (Ey[kp1][j][i]-Ey[k][j][i])/d3s[k];//\partial_y Ez - \partial_z Ey
-	  t2 = (Ez[km1][jp1][i]-Ez[km1][j][i])/d2s[j] - (Ey[k][j][i]-Ey[km1][j][i])/d3s[km1];//\partial_y Ez - \partial_z Ey
-	  t3 = (Ey[k][j][ip1]-Ey[k][j][i])/d1s[i] - (Ex[k][jp1][i]-Ex[k][j][i])/d2s[j];//\partial_x Ey - \partial_y Ex
-	  t4 = (Ey[k][j][i]-Ey[k][j][im1])/d1s[im1] - (Ex[k][jp1][im1]-Ex[k][j][im1])/d2s[j];//\partial_x Ey - \partial_y Ex
-	  t1 *= 0.5*(invmur[k][j][i] + invmur[k][j][im1]);//Hx(i,J,K)
-	  t2 *= 0.5*(invmur[km1][j][i] + invmur[km1][j][im1]);//Hx(i,J,K-1)
-	  t3 *= 0.5*(invmur[k][j][i] + invmur[km1][j][i]);//Hz(I,J,k)
-	  t4 *= 0.5*(invmur[k][j][im1] + invmur[km1][j][im1]);//Hz(I-1,J,k)
-	  Ax = ((t1-t2)/d3[k] - (t3-t4)/d1[i]) - I_omega_mu0*sigma22_*Ey[k][j][i];
+	  sigma22_ = 0.25*(sigma22[k][j][i]*d1s[i]*d2s[j]*d3s[k]
+                           + sigma22[k][j][im1]*d1s[im1]*d2s[j]*d3s[k]
+                           + sigma22[km1][j][i]*d1s[i]*d2s[j]*d3s[km1]
+                           + sigma22[km1][j][im1]*d1s[im1]*d2s[j]*d3s[km1]);
+	  t1 = (Ez[k][jp1][i]-Ez[k][j][i])/d2s[j] - (Ey[kp1][j][i]-Ey[k][j][i])/d3s[k];
+	  t2 = (Ez[km1][jp1][i]-Ez[km1][j][i])/d2s[j] - (Ey[k][j][i]-Ey[km1][j][i])/d3s[km1];
+	  t3 = (Ey[k][j][ip1]-Ey[k][j][i])/d1s[i] - (Ex[k][jp1][i]-Ex[k][j][i])/d2s[j];
+	  t4 = (Ey[k][j][i]-Ey[k][j][im1])/d1s[im1] - (Ex[k][jp1][im1]-Ex[k][j][im1])/d2s[j];
+	  vol = d1[i]*d2s[j]*d3[k];
+	  mu1 = fv_mu_x(invmur, d1s, k, j, i, k, j, im1);
+	  mu2 = fv_mu_x(invmur, d1s, km1, j, i, km1, j, im1);
+	  mu3 = fv_mu_z(invmur, d3s, k, j, i, km1, j, i);
+	  mu4 = fv_mu_z(invmur, d3s, k, j, im1, km1, j, im1);
+	  w1 = mu1*vol/d3[k];
+	  w2 = mu2*vol/d3[k];
+	  w3 = mu3*vol/d1[i];
+	  w4 = mu4*vol/d1[i];
+	  Ax = (w1*t1 - w2*t2 - w3*t3 + w4*t4) - I_omega_mu0*sigma22_*Ey[k][j][i];
 	  ry[k][j][i] -= Ax;
 	}
 
 	if(i>0 && j>0){
-	  sigma33_ = 0.25*(sigma33[k][j][i] + sigma33[k][j][im1] + sigma33[k][jm1][i] + sigma33[k][jm1][im1]);
-	  t1 = (Ex[kp1][j][i]-Ex[k][j][i])/d3s[k] - (Ez[k][j][ip1]-Ez[k][j][i])/d1s[i];//\partial_z Ex - \partial_x Ez
-	  t2 = (Ex[kp1][j][im1]-Ex[k][j][im1])/d3s[k] - (Ez[k][j][i]-Ez[k][j][im1])/d1s[im1];//\partial_z Ex - \partial_x Ez
-	  t3 = (Ez[k][jp1][i]-Ez[k][j][i])/d2s[j] - (Ey[kp1][j][i]-Ey[k][j][i])/d3s[k];//\partial_y Ez - \partial_z Ey
-	  t4 = (Ez[k][j][i]-Ez[k][jm1][i])/d2s[jm1] - (Ey[kp1][jm1][i]-Ey[k][jm1][i])/d3s[k];//\partial_y Ez - \partial_z Ey
-	  t1 *= 0.5*(invmur[k][j][i] + invmur[k][jm1][i]);//Hy(I,j,K)
-	  t2 *= 0.5*(invmur[k][j][im1] + invmur[k][jm1][im1]);//Hy(I-1,j,K)
-	  t3 *= 0.5*(invmur[k][j][i] + invmur[k][j][im1]);//Hx(i,J,K)
-	  t4 *= 0.5*(invmur[k][jm1][i] + invmur[k][jm1][im1]);//Hx(i,J-1,K)
-	  Ax = ((t1-t2)/d1[i] - (t3-t4)/d2[j]) - I_omega_mu0*sigma33_*Ez[k][j][i];
+	  sigma33_ = 0.25*(sigma33[k][j][i]*d1s[i]*d2s[j]*d3s[k]
+                           + sigma33[k][j][im1]*d1s[im1]*d2s[j]*d3s[k]
+                           + sigma33[k][jm1][i]*d1s[i]*d2s[jm1]*d3s[k]
+                           + sigma33[k][jm1][im1]*d1s[im1]*d2s[jm1]*d3s[k]);
+	  t1 = (Ex[kp1][j][i]-Ex[k][j][i])/d3s[k] - (Ez[k][j][ip1]-Ez[k][j][i])/d1s[i];
+	  t2 = (Ex[kp1][j][im1]-Ex[k][j][im1])/d3s[k] - (Ez[k][j][i]-Ez[k][j][im1])/d1s[im1];
+	  t3 = (Ez[k][jp1][i]-Ez[k][j][i])/d2s[j] - (Ey[kp1][j][i]-Ey[k][j][i])/d3s[k];
+	  t4 = (Ez[k][j][i]-Ez[k][jm1][i])/d2s[jm1] - (Ey[kp1][jm1][i]-Ey[k][jm1][i])/d3s[k];
+	  vol = d1[i]*d2[j]*d3s[k];
+	  mu1 = fv_mu_y(invmur, d2s, k, j, i, k, jm1, i);
+	  mu2 = fv_mu_y(invmur, d2s, k, j, im1, k, jm1, im1);
+	  mu3 = fv_mu_x(invmur, d1s, k, j, i, k, j, im1);
+	  mu4 = fv_mu_x(invmur, d1s, k, jm1, i, k, jm1, im1);
+	  w1 = mu1*vol/d1[i];
+	  w2 = mu2*vol/d1[i];
+	  w3 = mu3*vol/d2[j];
+	  w4 = mu4*vol/d2[j];
+	  Ax = (w1*t1 - w2*t2 - w3*t3 + w4*t4) - I_omega_mu0*sigma33_*Ez[k][j][i];
 	  rz[k][j][i] -= Ax;
 	}
       }
@@ -1762,9 +1849,9 @@ void grid_init(gmg_t *gmg, int lev)
 {
   int i, j, k;
   int ii, jj, kk;
-  int iip1, jjp1, kkp1;
-  int n1, n2, n3, repeat;
-  double vol, val;
+  int di, dj, dk;
+  int n1, n2, n3;
+  double volf, sumvol, sum11, sum22, sum33, summu;
 
   if(lev==0){
     gmg[lev].sc[0] = 1;//coarsening factor x
@@ -1818,69 +1905,44 @@ void grid_init(gmg_t *gmg, int lev)
     for(k=0; k<n3; k++){
       for(j=0; j<n2; j++){
 	for(i=0; i<n1; i++){
-          vol = gmg[0].d1s[i]*gmg[0].d2s[j]*gmg[0].d3s[k];
-	  gmg[lev].sigma11[k][j][i] = emf_->sigma11[k][j][i]*vol;
-	  gmg[lev].sigma22[k][j][i] = emf_->sigma22[k][j][i]*vol;
-	  gmg[lev].sigma33[k][j][i] = emf_->sigma33[k][j][i]*vol;
-	  gmg[lev].invmur[k][j][i] = emf_->invmur[k][j][i]*vol;
+	  gmg[lev].sigma11[k][j][i] = emf_->sigma11[k][j][i];
+	  gmg[lev].sigma22[k][j][i] = emf_->sigma22[k][j][i];
+	  gmg[lev].sigma33[k][j][i] = emf_->sigma33[k][j][i];
+	  gmg[lev].invmur[k][j][i] = emf_->invmur[k][j][i];
 	}
       }
     }
-  }else{//restrict model from fine grid to coarse grid
-    repeat = 8/(gmg[lev].sc[0]*gmg[lev].sc[1]*gmg[lev].sc[2]);
+  }else{//restrict cell-centered material coefficients by primal volume
     for(k=0; k<n3; k++){
-      kk = (gmg[lev].sc[2]==2)?2*k:k;
-      kkp1 = (gmg[lev].sc[2]==2)?(2*k+1):k;
       for(j=0; j<n2; j++){
-	jj = (gmg[lev].sc[1]==2)?2*j:j;
-	jjp1 = (gmg[lev].sc[1]==2)?(2*j+1):j;
 	for(i=0; i<n1; i++){
-	  ii = (gmg[lev].sc[0]==2)?2*i:i;
-	  iip1 = (gmg[lev].sc[0]==2)?(2*i+1):i;
-	  
-	  val = gmg[lev-1].sigma11[kk][jj][ii] 
-	    + gmg[lev-1].sigma11[kk][jj][iip1] 
-	    + gmg[lev-1].sigma11[kk][jjp1][ii] 
-	    + gmg[lev-1].sigma11[kk][jjp1][iip1] 
-	    + gmg[lev-1].sigma11[kkp1][jj][ii] 
-	    + gmg[lev-1].sigma11[kkp1][jj][iip1]
-	    + gmg[lev-1].sigma11[kkp1][jjp1][ii]
-	    + gmg[lev-1].sigma11[kkp1][jjp1][iip1];
-	  gmg[lev].sigma11[k][j][i] = val/repeat;
-
-	  val = gmg[lev-1].sigma22[kk][jj][ii]
-	    + gmg[lev-1].sigma22[kk][jj][iip1]
-	    + gmg[lev-1].sigma22[kk][jjp1][ii]
-	    + gmg[lev-1].sigma22[kk][jjp1][iip1]
-	    + gmg[lev-1].sigma22[kkp1][jj][ii]
-	    + gmg[lev-1].sigma22[kkp1][jj][iip1]
-	    + gmg[lev-1].sigma22[kkp1][jjp1][ii]
-	    + gmg[lev-1].sigma22[kkp1][jjp1][iip1];
-	  gmg[lev].sigma22[k][j][i] = val/repeat;
-
-	  val = gmg[lev-1].sigma33[kk][jj][ii]
-	    + gmg[lev-1].sigma33[kk][jj][iip1]
-	    + gmg[lev-1].sigma33[kk][jjp1][ii]
-	    + gmg[lev-1].sigma33[kk][jjp1][iip1]
-	    + gmg[lev-1].sigma33[kkp1][jj][ii]
-	    + gmg[lev-1].sigma33[kkp1][jj][iip1]
-	    + gmg[lev-1].sigma33[kkp1][jjp1][ii]
-	    + gmg[lev-1].sigma33[kkp1][jjp1][iip1];
-	  gmg[lev].sigma33[k][j][i] = val/repeat;
-
-	  val = gmg[lev-1].invmur[kk][jj][ii]
-	    + gmg[lev-1].invmur[kk][jj][iip1]
-	    + gmg[lev-1].invmur[kk][jjp1][ii]
-	    + gmg[lev-1].invmur[kk][jjp1][iip1]
-	    + gmg[lev-1].invmur[kkp1][jj][ii]
-	    + gmg[lev-1].invmur[kkp1][jj][iip1]
-	    + gmg[lev-1].invmur[kkp1][jjp1][ii]
-	    + gmg[lev-1].invmur[kkp1][jjp1][iip1];
-	  gmg[lev].invmur[k][j][i] = val/repeat;	  
+	  sumvol = 0.;
+	  sum11 = 0.;
+	  sum22 = 0.;
+	  sum33 = 0.;
+	  summu = 0.;
+	  for(dk=0; dk<2; dk++){
+	    kk = (gmg[lev].sc[2]==2)?(2*k+dk):k;
+	    for(dj=0; dj<2; dj++){
+	      jj = (gmg[lev].sc[1]==2)?(2*j+dj):j;
+	      for(di=0; di<2; di++){
+		ii = (gmg[lev].sc[0]==2)?(2*i+di):i;
+		volf = gmg[lev-1].d1s[ii]*gmg[lev-1].d2s[jj]*gmg[lev-1].d3s[kk];
+		sumvol += volf;
+		sum11 += gmg[lev-1].sigma11[kk][jj][ii]*volf;
+		sum22 += gmg[lev-1].sigma22[kk][jj][ii]*volf;
+		sum33 += gmg[lev-1].sigma33[kk][jj][ii]*volf;
+		summu += gmg[lev-1].invmur[kk][jj][ii]*volf;
+	      }
+	    }
+	  }
+	  gmg[lev].sigma11[k][j][i] = sum11/sumvol;
+	  gmg[lev].sigma22[k][j][i] = sum22/sumvol;
+	  gmg[lev].sigma33[k][j][i] = sum33/sumvol;
+	  gmg[lev].invmur[k][j][i] = summu/sumvol;
 	}
       }
     }
-      
   }//end if
 
 }
